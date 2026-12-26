@@ -146,6 +146,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
         assigned: Vec::new(),
         assigned_on: Vec::new(),
         accessors: HashMap::new(),
+        metadata_classes: HashSet::new(),
         merges: HashMap::new(),
         merged_into: None,
         signatures: Vec::new(),
@@ -398,6 +399,8 @@ struct Builder<'a> {
     /// The properties of TypeScript types that have an accessor so far: the scope of the
     /// members, whether it is static, and the name.
     accessors: HashMap<(ScopeId, bool, String), DefinitionId>,
+    /// Class nodes already visited inside a decorated TypeScript annotation.
+    metadata_classes: HashSet<usize>,
     /// The TypeScript declarations that merge, by the id of the node: their symbol, and whether
     /// it stands there.
     merges: HashMap<usize, (DefinitionId, bool)>,

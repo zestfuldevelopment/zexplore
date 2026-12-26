@@ -167,6 +167,7 @@ fn problems(fixture: &Fixture, request: &Value, result: &QueryResult) -> Vec<Str
                 }
             }
         }
+        Answer::Callers { .. } => panic!("unexpected callers answer to a ZE-M1 query"),
         Answer::Search { matches } => {
             let text = request["target"]["text"].as_str().unwrap();
             let found: BTreeSet<_> = matches
@@ -368,6 +369,7 @@ fn texts(files: &Files, result: &QueryResult) -> Vec<(String, u32, String)> {
     let cited = match result.answer.as_ref().unwrap() {
         Answer::Definitions { symbols } => symbols.iter().map(|s| &s.citation).collect(),
         Answer::References { sites, .. } => sites.iter().map(|s| &s.citation).collect::<Vec<_>>(),
+        Answer::Callers { .. } => panic!("unexpected callers answer to a ZE-M1 query"),
         Answer::Search { matches } => matches.iter().map(|m| &m.citation).collect(),
     };
     let text = |c: &Citation| {
