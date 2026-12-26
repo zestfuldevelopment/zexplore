@@ -77,6 +77,21 @@ fn exp_cov_004_require_every_answer_and_every_check() {
     }
 }
 
+#[test]
+fn exp_cov_004_a_legacy_complete_result_says_nothing_about_written_places() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let legacy = &labels["legacy"];
+    let source = &cases(&labels)[text(&legacy["case"])];
+    assert!(list(&source["operations"]).contains(&legacy["operation"]));
+    assert_eq!(source["accounted_for"], true);
+    assert_eq!(
+        legacy["result_fields"],
+        json!({"version": 1, "status": "complete"})
+    );
+    assert_eq!(legacy["expected"], "unknown");
+    assert_eq!(legacy["earns_credit"], false);
+}
+
 /// Compare complete words at one-based byte columns. A label for parse
 /// must fail if it points at the beginning of parse_all.
 fn word<'a>(files: &'a Value, case: &Value, at: &Value) -> &'a str {
