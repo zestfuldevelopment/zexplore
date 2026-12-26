@@ -1,0 +1,67 @@
+{
+  "reuse_cli_cases": [
+    "definitions-exact-name",
+    "references-without-correlation",
+    "literal-search",
+    "ambiguous-references",
+    "unknown-version",
+    "unknown-operation",
+    "unknown-field",
+    "unknown-limit",
+    "unknown-version-repeated-future-field",
+    "unknown-version-malformed-correlation",
+    "unknown-version-repeated-correlation",
+    "search-empty-text",
+    "zero-byte-limit",
+    "read-error-after-acceptance"
+  ],
+  "fixture_answers": {
+    "two-similarly-named-definitions": {
+      "request": {"version": 1, "operation": "search", "target": {"text": "def parse_label"}},
+      "status": "complete",
+      "sites": [
+        {"path": "parser.py", "line": 1, "column": 1},
+        {"path": "parser.py", "line": 4, "column": 1}
+      ],
+      "reason_codes": []
+    },
+    "written-reference-and-computed-call": {
+      "request": {"version": 1, "operation": "references", "target": {"name": "parse_label", "path": "parser.py"}},
+      "status": "partial",
+      "subjects": [{"path": "parser.py", "line": 1, "column": 5}],
+      "sites": [{"path": "parser.py", "line": 8, "column": 12, "caller": "read_label"}],
+      "unresolved_call": {"path": "parser.py", "line": 14},
+      "excluded_similar_name": {"path": "parser.py", "line": 11},
+      "reason_codes": ["unresolved_sites"]
+    },
+    "empty-literal-search": {
+      "request": {"version": 1, "operation": "search", "target": {"text": "NEVER_IN_THIS_FIXTURE"}},
+      "status": "complete",
+      "sites": [],
+      "empty": "verified",
+      "reason_codes": []
+    }
+  },
+  "request_id_cases": {
+    "correlation_only_in_meta": {"result_correlation": "corr-a"},
+    "correlation_only_in_arguments": {"result_correlation": "corr-a"},
+    "same_correlation_in_both": {"result_correlation": "corr-a"},
+    "different_correlation_in_both": {"status": "failed", "failure": "invalid", "bytes_read": 0, "exclude_correlation": ["corr-a", "corr-b"]},
+    "same_correlation_in_two_calls": {"result_correlation": "corr-a", "distinct_request_ids": true},
+    "no_progress_token": {"progress_count": 0},
+    "with_progress_token": {"early_request_id": true}
+  },
+  "terminal_record_cases": {
+    "cancel_two_running_without_tokens_or_correlation": {"calls": [1, 2], "statuses": ["cancelled", "cancelled"], "replies": 0},
+    "cancel_two_running_with_the_same_correlation": {"calls": [1, 2], "statuses": ["cancelled", "cancelled"], "replies": 0},
+    "cancel_queued": {"calls": [3], "statuses": ["cancelled"], "replies": 0, "bytes_read": 0},
+    "queued_deadline": {"calls": [4], "statuses": ["partial"], "replies": 1, "limit": "wall_ms", "bytes_read": 0},
+    "reuse_id_while_first_call_runs": {"calls": [5, 5], "matching_records": 2, "distinct_request_ids": true},
+    "number_and_string_ids_are_distinct": {"calls": [1, "1"], "matching_records_per_filter": 1},
+    "wait_reaches_terminal": {"outcome": "finished"},
+    "wait_times_out": {"outcome": "timed_out"},
+    "wait_unknown_id": {"outcome": "unknown"},
+    "cancel_only_the_wait": {"wait_replies": 0, "query_replies": 1, "wait_records": 0},
+    "finished_retention": {"finished": 1001, "retained": 1000, "dropped": 1, "evicted_outcome": "unknown"}
+  }
+}
