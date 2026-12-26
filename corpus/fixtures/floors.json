@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": 3,
+  "version": 4,
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 3 adds callers (EXP-ACC-003, EXP-ACC-005, EXP-COV-002, EXP-COV-003). Fourteen new queries cover all sixteen fixtures together with the original thirty-three. The additions come from reading the source before running callers. Every earlier label and ZE-M1 floor stands.",
+  "changes": "Version 4 adds 165 callees questions to the original four. The answers come from reading the source (EXP-ACC-003, EXP-ACC-005, EXP-COV-002, EXP-COV-003). Each labelled callers result has a reverse question at the same depth limit. Earlier labels and floors stand.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -18,6 +18,7 @@
     "False completeness counts every definitions, references or callers question that is answered `complete` when the labels allow only `partial`, or while results are missing. The score asks definitions and references for every labelled name and direct callers for every labelled callable, so this also covers questions that no label asks.",
     "`complete_answers` is the other side of false completeness, so that an engine that never claims `complete` fails. `of` lists the labelled queries that graph-semantics.md lets an engine without types answer `complete`, worked out from the rules and the source and not from a run. At least nine in ten of them, rounded up, must be answered `complete` and be right. `may_be_partial` gives the reason for each other one. One false `complete` fails, whatever this floor says. If the rules become narrower, the list grows and never shrinks.",
     "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions, references and callers apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
+    "Apply the same zero limits and reporting rules to callees. Score callers and callees separately, with the same call sites in opposite directions.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
@@ -302,70 +303,293 @@
       }
     }
   },
+  "callees": {
+    "rules": [
+      "Count each in-snapshot call site once under its source symbol. Use the same required syntax sites, dispatch targets and exceptions as callers. Check every labelled question by symbol identity. When a name and path are ambiguous, require a partial answer with candidates and check each identity separately.",
+      "Require each reachable callee proved by syntax within the requested depth. Report distinct certain and possible results separately. Keep the shortest depth and the strongest path within the limit. Cite every contributing call site, even on a longer path. A cycle can return the subject. A value use alone never does.",
+      "A candidate may be omitted only in a partial answer. An unresolvable call or an incomplete dispatch list in any expanded body requires partial, even if candidates are shown. A target at the depth limit is not expanded. An external call adds no result or gap once proved external. An empty answer is verified only when complete. A complete answer must include all results and sites, even those requiring types or expansion.",
+      "File errors still apply. Ignore incoming uses, written names and data mentions. Compare each labelled callers pair in reverse at the same depth limit, including distance and certainty. The two directions can have different blockers. Require the same answers after an update and a clean build, and identical bytes on repeat after removing elapsed time (EXP-DET-002).",
+      "For each language require nine in ten of the listed complete answers, rounded up. The exceptions permit partial answers only. No wrong callee, overclaimed evidence, omitted required site or false complete answer is allowed. Without compiler data an answer about Rust must stay partial."
+    ],
+    "languages": {
+      "python": {
+        "basis": "Require the same 35 syntax sites as callers, including both decorator applications. Two other targets require receiver types. Expanding the owner of any of the eleven open calls requires a partial answer. Builtins such as len and map add no local targets.",
+        "sites": {
+          "labelled": 37,
+          "required": 35,
+          "may_be_missed": [
+            "python-members: e15",
+            "python-similar-names: e24"
+          ],
+          "dispatch": 1,
+          "unresolvable": 11
+        },
+        "queries": {
+          "complete": 50,
+          "partial": 26,
+          "certain": 86,
+          "possible": 37
+        },
+        "complete_answers": {
+          "at_least": 32,
+          "of": [
+            "python-bindings-and-mentions: callees-fast",
+            "python-bindings-and-mentions: callees-start",
+            "python-bindings-and-mentions: callees-start-2",
+            "python-lines-crlf: callees-check",
+            "python-lines-crlf: callees-check-3",
+            "python-lines-crlf: callees-line",
+            "python-lines-crlf: callees-line-3",
+            "python-lines-crlf: callees-run-line",
+            "python-lines-lf: callees-check",
+            "python-lines-lf: callees-check-3",
+            "python-lines-lf: callees-line",
+            "python-lines-lf: callees-line-3",
+            "python-lines-lf: callees-run-line",
+            "python-members: callees-areas",
+            "python-members: callees-create",
+            "python-members: callees-label",
+            "python-members: callees-make",
+            "python-members: callees-make-2",
+            "python-members: callees-square-area",
+            "python-renamed-value: callees-build",
+            "python-similar-names: callees-check",
+            "python-similar-names: callees-current-module",
+            "python-similar-names: callees-include",
+            "python-similar-names: callees-legacy",
+            "python-similar-names: callees-legacy-module",
+            "python-similar-names: callees-load",
+            "python-similar-names: callees-load-all",
+            "python-similar-names: callees-migrate",
+            "python-similar-names: callees-reload",
+            "python-similar-names: callees-start-1",
+            "python-similar-names: callees-start-2",
+            "python-similar-names: callees-traced",
+            "python-similar-names: callees-unused",
+            "python-unknown-empty: callees-double",
+            "python-unknown-empty: callees-run"
+          ],
+          "may_be_partial": {
+            "python-members: callees-describe": "The declared method is known. Proving that dispatch also covers the override can require types.",
+            "python-members: callees-label-2": "Expanding describe reaches a virtual call to area. The override can require types.",
+            "python-members: callees-total": "The square parameter needs a receiver type to bind area.",
+            "python-members: callees-total-2": "The path through square.area to super.area needs a receiver type.",
+            "python-similar-names: callees-current": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-current-2": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-current-3": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-include-2": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-include-3": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-load-2": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-load-3": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-read-memory": "Binding read on the result of constructing MemorySource needs receiver types.",
+            "python-similar-names: callees-reload-2": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-reload-3": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods.",
+            "python-similar-names: callees-start": "The receiver of startswith is an untyped parameter. It may require type information to exclude local methods."
+          }
+        }
+      },
+      "rust": {
+        "basis": "Require 15 syntax sites, including the macro invocation. Three more sites need expansion and three need receiver types. Both function pointer calls stay open. Without compiler data every Rust answer is partial, even for a leaf or an external call.",
+        "sites": {
+          "labelled": 21,
+          "required": 15,
+          "may_be_missed": [
+            "rust-paths-and-patterns: e39",
+            "rust-similar-names: e4",
+            "rust-similar-names: e6",
+            "rust-similar-names: e7",
+            "rust-similar-names: e31",
+            "rust-similar-names: e33"
+          ],
+          "dispatch": 2,
+          "unresolvable": 2
+        },
+        "queries": {
+          "complete": 35,
+          "partial": 4,
+          "certain": 63,
+          "possible": 10
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {
+            "rust-paths-and-patterns: callees-build": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-code": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-empty": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-level": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-run-code": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-where": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-paths-and-patterns: callees-where-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-check": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-current": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-current-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-current-3": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-describe": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-describe-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-describe-3": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-generated": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-include": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-include-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-include-3": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-load": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-load-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-load-3": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-macro": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-migrate": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-read-any": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-read-memory": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-reload": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-reload-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-reload-3": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-run-legacy": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-run-line": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-start": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-start-1": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-start-2": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-unused": "Every Rust answer has the unexpanded_macros gap without compiler data.",
+            "rust-similar-names: callees-use-generated": "Every Rust answer has the unexpanded_macros gap without compiler data."
+          }
+        }
+      },
+      "typescript": {
+        "basis": "Require 31 syntax sites, including both spellings of the fixed module member and both calls from anonymous functions. Five more sites need receiver or module types. Expanding the owner of any of the six open calls requires a partial answer.",
+        "sites": {
+          "labelled": 36,
+          "required": 31,
+          "may_be_missed": [
+            "typescript-access-forms: e6",
+            "typescript-access-forms: e11",
+            "typescript-members: e24",
+            "typescript-similar-names: e26",
+            "typescript-similar-names: e28"
+          ],
+          "dispatch": 3,
+          "unresolvable": 6
+        },
+        "queries": {
+          "complete": 43,
+          "partial": 11,
+          "certain": 77,
+          "possible": 35
+        },
+        "complete_answers": {
+          "at_least": 22,
+          "of": [
+            "typescript-access-forms: callees-loud",
+            "typescript-access-forms: callees-read",
+            "typescript-members: callees-create",
+            "typescript-members: callees-label",
+            "typescript-members: callees-layout",
+            "typescript-members: callees-make",
+            "typescript-members: callees-make-2",
+            "typescript-members: callees-square-area",
+            "typescript-similar-names: callees-check",
+            "typescript-similar-names: callees-include",
+            "typescript-similar-names: callees-load",
+            "typescript-similar-names: callees-migrate",
+            "typescript-similar-names: callees-reload",
+            "typescript-similar-names: callees-start-1",
+            "typescript-similar-names: callees-start-2",
+            "typescript-similar-names: callees-unused",
+            "typescript-star-exports: callees-legacy",
+            "typescript-star-exports: callees-load",
+            "typescript-star-exports: callees-migrate",
+            "typescript-star-exports: callees-migrate-2",
+            "typescript-star-exports: callees-read-line",
+            "typescript-typed-values: callees-four",
+            "typescript-typed-values: callees-module",
+            "typescript-typed-values: callees-reset"
+          ],
+          "may_be_partial": {
+            "typescript-access-forms: callees-grow": "Binding the method on an element of the array and enumerating overrides needs types.",
+            "typescript-access-forms: callees-load": "The receiver comes from a dynamic import and needs types.",
+            "typescript-members: callees-describe": "The declared method is known. Proving that dispatch also covers the override can require types.",
+            "typescript-members: callees-label-2": "Expanding describe reaches a virtual call to area. The override can require types.",
+            "typescript-members: callees-total": "The square parameter needs a receiver type to bind area.",
+            "typescript-members: callees-total-2": "The path through square.area to super.area needs a receiver type.",
+            "typescript-similar-names: callees-current": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-current-2": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-current-3": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-include-2": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-include-3": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-load-2": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-load-3": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-read-any": "Resolving interface dispatch and enumerating implementations needs types.",
+            "typescript-similar-names: callees-read-memory": "Binding read to the implementation on a newly constructed receiver needs types.",
+            "typescript-similar-names: callees-reload-2": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-reload-3": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-similar-names: callees-start": "The string type alone cannot exclude prototype replacements for startsWith and slice.",
+            "typescript-star-exports: callees-line": "The string type alone cannot exclude a prototype replacement for trim."
+          }
+        }
+      }
+    }
+  },
   "fixtures": {
     "python-bindings-and-mentions": {
       "manifest_sha256": "c6e6060f32343c4d3502ebfe5336aa5f61d8e2fe59134f053254691e6d86ed0a",
-      "labels_sha256": "5bdeb2358b3aa905c3b734706f6dd217f7bd0ecf961c694e1daa7e88228fb47d"
+      "labels_sha256": "b22e69257097fb11590e976ed8ae89c849b998ac63b3b278abb5b6ba3a7eacd5"
     },
     "python-broken-file": {
       "manifest_sha256": "acf6b5e76fb9c21bc4f5eb24e48beef989b89050d7ecb66afaa5d29803175436",
-      "labels_sha256": "e19565a7e6d55ad7380491a44f0d659d7ab26211359fdb4741f7e5c13a225cd8"
+      "labels_sha256": "647b7ec78141feba1b2ab594343abde7a99d6ca28950c0b316f4f7c1f649ecc8"
     },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
-      "labels_sha256": "5015ba074c499a3c96a0beed3a3a4293a4441f35d33eae24614043c95f05e9e0"
+      "labels_sha256": "83228b072833f69ea50e5dafdb0da28a5a8b85ec8933fb2c346909345a5eae46"
     },
     "python-lines-lf": {
       "manifest_sha256": "936d1c1656fe2f39bf27cedf3ed0ccf6970eb63cb8c7ae2a3e58323bd5aaf442",
-      "labels_sha256": "d918719290172683b20f618dd379c087635bff7ef761556a8b05344b5d63814b"
+      "labels_sha256": "a7dec3e899e200f5c1a42858cf7641a56c5883b4c7b6ba9b90cb8e132bca47f6"
     },
     "python-members": {
       "manifest_sha256": "b222519225f69909e3fb571f0dcd8861c3842d2ce9180f59c6e0c038c58d2f00",
-      "labels_sha256": "20f4704502aa1bcca675f8d0ebb3ae3a3dcd311e1214a7d813bcb911410af505"
+      "labels_sha256": "6c407d62d603a3cc590b9eb9020d2c5e0c136b55606ca708dd934093c20fc6a3"
     },
     "python-renamed-value": {
       "manifest_sha256": "fea093bbd066c03287efb59622289661da5fdeffdcd9f123f627c869fb40ca42",
-      "labels_sha256": "0309c1daede837279a87c8c94b33f051260abf33bb1eb10c189de3997e9d13a2"
+      "labels_sha256": "64c4aba841214c4b20d48793b2ec9ac928e6efcae5d85fd3ddb545a9b1dc1029"
     },
     "python-similar-names": {
       "manifest_sha256": "963864b401307fa6aa9cc25b799fdfcb5f2fd21d302da05c227de32d74c3527a",
-      "labels_sha256": "f32f430ecd05c25d9e7e1b81c947921abf21e528409d662ae71d644d6c0dff27"
+      "labels_sha256": "0ddb4695632f3c65b4126644ae848d212880b3f5c9aa5e9b14da197662436c57"
     },
     "python-unknown-empty": {
       "manifest_sha256": "d7bf2caefaa9d93eec0c5bebb21480b966d4f6afb203909e4eb384d7d03a4508",
-      "labels_sha256": "c9846647320012af85a4874d6d121e12a40f96a369e7cec3e2819b0248c1a95c"
+      "labels_sha256": "57d9c332af23fe32935615f9aeeba3a713fe24726beeb1797a1d944e17835c9a"
     },
     "python-unsupported-file": {
       "manifest_sha256": "190376668ffa76003f45e360f5a62040eb2bf7d96f32086e583dfa0589072ad2",
-      "labels_sha256": "d2b99c432d986b2db96b553aa25997a042c982f1d493fca1709716d147cceb69"
+      "labels_sha256": "27b88e642b332910261be800277e0092712ccdd9bcb49d94023cf88ab9f897e7"
     },
     "rust-paths-and-patterns": {
       "manifest_sha256": "df70694908928ce57eb1748d8f2cf5f9abaf40f39f02b4bb8df56cdda19a60a5",
-      "labels_sha256": "71bdf2fcfb2a45c5b84dd9b1cd62661e3db7d9bfd2da069b4aa15b6f29b573c7"
+      "labels_sha256": "2a9537141418e797a913343626cdf348af012f78c6b8ae4f4687daa156afb190"
     },
     "rust-similar-names": {
       "manifest_sha256": "21d13ab74c5f034b4dfbf484b3df3224e0a1fd168029061d3f992968181d5995",
-      "labels_sha256": "e25236db222009cad15c422bb286cf7c0915aa8fdc1782b17df2337c10cd4e64"
+      "labels_sha256": "f1381aad0265fb0c9f8591ee7174d8f1cb2b16ffdd906470d80c3f54ef6792b4"
     },
     "typescript-access-forms": {
       "manifest_sha256": "0525e653f72d40089915f494103e8088c0faef5b17ab06ac57339d83a8a357b4",
-      "labels_sha256": "116dcd0a2bdb6fd06525d7ff587187f0aa8525e135e92408503e498dd298ce21"
+      "labels_sha256": "d6f727bc2dd557d3cdeebf198231e65fc5bcdefc868d022eb3f5d5ba84aef9ff"
     },
     "typescript-members": {
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
-      "labels_sha256": "f7e50580be0f14a03222bafe6ac807e1691b01fa48868e3d5a8cb24914da3b7a"
+      "labels_sha256": "a5d21a8fcc95e8a96c395f1090214a7f66a78a94ce024c52a0bfc893522e9815"
     },
     "typescript-similar-names": {
       "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
-      "labels_sha256": "62c1b55c916ba41c857c74b5c20e00298b32d13a340fa66daabc8ac1b20632ea"
+      "labels_sha256": "9dcf16bf58f58b831f02ffda2ecb98c714d668c92dbd9a5100746f04ee8cebc3"
     },
     "typescript-star-exports": {
       "manifest_sha256": "79d4fa20100ac254d0464905925ff5dc370aabf129872351bdabb958e39617f3",
-      "labels_sha256": "a970f4d76caa94a6f6b649733a7f87b86bd8610265bdba97d63e7cf7901fa390"
+      "labels_sha256": "fac5c3baf42fe60d2f11799d7a4d5a3370363fb18b82fdfb429d00357ffc34d0"
     },
     "typescript-typed-values": {
       "manifest_sha256": "2575dcbd6f1c531aab7bef53afd98c4f4cc86263fd738a7e2bde7c06fe14d5ff",
-      "labels_sha256": "e4f005530e69fac1e8afec49d607956890f1abee4eb5c3a7e9f44ddd41b99855"
+      "labels_sha256": "39b4ba01e961362afd4670599fa04305dc66380c8f1d4a3bccb3515c823652cc"
     }
   }
 }
