@@ -15,10 +15,9 @@ zexplore's own types wrote these, and a test compares them with the files.
 | [declarations.json](declarations.json) | Where a Python property is defined, with its setter in `declarations` | Complete. The property is defined at its getter. The setter is a further place of the same symbol. |
 | [denied.json](denied.json) | A request for a path outside the grant | Refused. No work started. |
 | [unsupported.json](unsupported.json) | An operation that this version does not offer | Failed. No work started. |
+| [first-index-limit.json](first-index-limit.json) | A byte limit stopped a first build, with no usable generation | Partial and empty with an unknown result. Run `zexplore index` before trying again. |
 
 **They are not a measurement.** The query engine wrote the first three, from three small made-up projects. A person gave the links between the files, although the results name the resolver, as every reference does. The request IDs, byte counts, times, the configuration digest and the digest of the rules (`0123456789ab`) are fixed values.
-
-The [first-index limit fixture](../../../crates/zexplore/tests/data/mcp-contract/first-index-limit.json) labels the expected version 1 result for a first build that stops at a byte limit. The sample is checked against the result generator when the shared reason is implemented.
 
 ## Made-up results
 

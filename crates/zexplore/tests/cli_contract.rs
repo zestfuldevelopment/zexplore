@@ -296,7 +296,7 @@ fn cli_with_slow_git(scratch: &Path, subcommand: &str) -> Command {
         &wrapper,
         br#"#!/bin/sh
 for arg in "$@"; do
-    if [ "$arg" = "ls-files" ]; then
+    if [ "$arg" = "$ZEXPLORE_TEST_DELAY_GIT_ARG" ]; then
         : > "$ZEXPLORE_TEST_GIT_MARKER"
         exec sleep 10
     fi
@@ -315,6 +315,7 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
         .current_dir(root)
         .env("PATH", path)
         .env("ZEXPLORE_TEST_REAL_GIT", git)
+        .env("ZEXPLORE_TEST_DELAY_GIT_ARG", "ls-files")
         .env("ZEXPLORE_TEST_GIT_MARKER", scratch.join("git-started"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -325,7 +326,11 @@ exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
 #[cfg(unix)]
 #[test]
 fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
-    for (wall_ms, launch_limited) in [(4000, true), (300, false)] {
+    for (wall_ms, launch_limited, delayed_arg, first_index) in [
+        (4000, true, "ls-files", true),
+        (300, false, "ls-files", true),
+        (300, false, "--show-prefix", false),
+    ] {
         let input = json!({
             "version": 1,
             "operation": "definitions",
@@ -335,6 +340,7 @@ fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
         let scratch = Scratch::new();
         let mut child = cli_with_slow_git(&scratch.0, "query")
             .args(["--max-wall-ms", "800"])
+            .env("ZEXPLORE_TEST_DELAY_GIT_ARG", delayed_arg)
             .spawn()
             .unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
@@ -352,10 +358,19 @@ fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
         let events = json_lines(&output.stderr, "wall limit");
         assert_eq!(events[0]["event"], "start");
         assert_eq!(events.last().unwrap()["event"], "terminal");
-        assert!(
+        assert_eq!(
+            result["completeness"]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason["code"] == "index_not_built"),
+            first_index,
+        );
+        assert_eq!(
             events
                 .iter()
-                .any(|event| event["code"] == "index_not_built")
+                .any(|event| event["code"] == "index_not_built"),
+            first_index,
         );
         assert_eq!(
             events
@@ -586,6 +601,15 @@ fn check_limit(result: &Value, expected: &Value, id: &str) {
             .contains(&json!({"code": "limit_reached", "limit": expected["limit"]}),),
         "{id}"
     );
+    if let Some(first_index_reason) = expected.get("first_index_reason") {
+        assert!(
+            result["completeness"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(first_index_reason),
+            "{id}: expected {first_index_reason} in {result}"
+        );
+    }
 }
 
 fn check_answer(result: &Value, expected: &Value, id: &str) {

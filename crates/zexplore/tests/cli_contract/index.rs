@@ -49,6 +49,21 @@ impl Fixture {
         }
     }
 
+    fn query(&self, request: Value) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zexplore"))
+            .arg("query")
+            .arg("--index-dir")
+            .arg(&self.index)
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+        wait_for_cli(child)
+    }
+
     fn reader(&self) -> Result<Reader, OpenError> {
         Reader::open(&self.index, &self.updater().configuration())
     }
@@ -157,22 +172,8 @@ fn exp_api_001_index_builds_checks_and_updates_a_queryable_generation() {
     assert_ne!(unchanged, built);
     fixture.check_generation(1, false);
 
-    let mut query = Command::new(env!("CARGO_BIN_EXE_zexplore"))
-        .arg("query")
-        .arg("--index-dir")
-        .arg(&fixture.index)
-        .current_dir(&fixture.root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    serde_json::to_writer(
-        query.stdin.take().unwrap(),
-        &json!({"version": 1, "operation": "definitions", "target": {"name": "load"}}),
-    )
-    .unwrap();
-    let query = wait_for_cli(query);
+    let query = fixture
+        .query(json!({"version": 1, "operation": "definitions", "target": {"name": "load"}}));
     assert_eq!(query.status.code(), Some(0), "{query:?}");
     assert_eq!(
         json_lines(&query.stdout, "query after index")[0]["answer"]["symbols"]
@@ -212,6 +213,27 @@ fn exp_res_004_index_byte_limit_preserves_a_finished_generation() {
             .output()
             .unwrap(),
         "warm_byte_limit",
+    );
+    fixture.check_generation(1, false);
+
+    let query = fixture.query(json!({
+        "version": 1, "operation": "definitions", "target": {"name": "load"},
+        "limits": {"bytes_read": 0},
+    }));
+    assert_eq!(query.status.code(), Some(0), "{query:?}");
+    let result = &json_lines(&query.stdout, "warm query limit")[0];
+    assert_eq!(result["status"], "partial");
+    let reasons = result["completeness"]["reasons"].as_array().unwrap();
+    assert!(reasons.contains(&json!({"code": "limit_reached", "limit": "bytes_read"})));
+    assert!(
+        !reasons
+            .iter()
+            .any(|reason| reason["code"] == "index_not_built")
+    );
+    assert!(
+        !json_lines(&query.stderr, "warm query limit")
+            .iter()
+            .any(|event| event["code"] == "index_not_built")
     );
     fixture.check_generation(1, false);
 }

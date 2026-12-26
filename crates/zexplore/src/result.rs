@@ -230,6 +230,10 @@ pub enum Gap {
     LimitReached {
         limit: String,
     },
+    /// A limit stopped the update and it verified that no usable generation exists.
+    IndexNotBuilt {
+        command: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

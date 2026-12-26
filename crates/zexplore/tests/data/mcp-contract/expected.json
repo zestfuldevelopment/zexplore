@@ -41,7 +41,7 @@
   "index_limit_cases": {
     "first_generation_verified_absent": {
       "cli_case": "zero-byte-limit",
-      "structured_result": "first-index-limit.json",
+      "structured_result": "../../../../../docs/samples/results/first-index-limit.json",
       "text": "Partial. Run zexplore index. Evidence is in the structured result."
     },
     "previous_generation_present": {
@@ -86,6 +86,7 @@
     "same_correlation_in_both": {"result_correlation": "corr-a"},
     "different_correlation_in_both": {"status": "failed", "failure": "invalid", "bytes_read": 0, "exclude_correlation": ["corr-a", "corr-b"]},
     "same_correlation_in_two_calls": {"result_correlation": "corr-a", "distinct_request_ids": true},
+    "ignore_unknown_meta_key": {"meta": {"example.invalid/extra": {"enabled": true}}, "same_result_as_call_without_meta": true},
     "no_progress_token": {"progress_count": 0},
     "with_progress_token": {"early_request_id": true}
   },
@@ -100,6 +101,7 @@
     "number_and_string_ids_are_distinct": {"calls": [1, "1"], "matching_records_per_filter": 1},
     "wait_reaches_terminal": {"outcome": "finished"},
     "wait_times_out": {"outcome": "timed_out"},
+    "wait_exceeds_published_max": {"wait_ms_above_max": 1, "failure": "invalid", "wait_records": 0},
     "wait_unknown_id": {"outcome": "unknown"},
     "cancel_only_the_wait": {"wait_replies": 0, "query_replies": 1, "wait_records": 0},
     "finished_retention": {"finished": 1001, "retained": 1000, "dropped": 1, "evicted_outcome": "unknown"}

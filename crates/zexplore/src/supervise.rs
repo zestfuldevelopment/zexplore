@@ -343,8 +343,13 @@ fn run(
         Err(UpdateError::Stopped {
             reason, had_index, ..
         }) => {
-            if matches!(reason, Stopped::Wall | Stopped::Bytes) && had_index == Some(false) {
+            if reason.limit().is_some() && had_index == Some(false) {
                 notify(QueryEvent::IndexNotBuilt);
+                let mut gaps = budget_gaps(reason);
+                gaps.push(Gap::IndexNotBuilt {
+                    command: "zexplore index".into(),
+                });
+                return stopped_before_answer(request_id, accepted, usage(started, budget), gaps);
             }
             return stopped(request_id, accepted, started, budget);
         }

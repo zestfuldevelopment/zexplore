@@ -1420,6 +1420,30 @@ fn samples() -> Vec<(&'static str, String)> {
     let property = Project::new("sample-declarations", &[("box.py", code)], &[]);
     let declarations = text(5, property.ask(definitions("size")));
 
+    let cold = Project::empty("sample-first-index-limit");
+    cold.git(&["init", "-q"]);
+    cold.write("config.py", "def load():\n    return 1\n");
+    let mut limited = crate::supervise::query(
+        &serde_json::to_vec(&json!({
+            "version": 1, "operation": "definitions", "target": {"name": "load"},
+            "limits": {"bytes_read": 0},
+        }))
+        .unwrap(),
+        crate::supervise::Launch {
+            root: cold.engine.worktree.root.clone(),
+            index_dir: Some(cold.engine.index.clone()),
+            grant: Scope::whole(),
+            max_results: None,
+            cancelled: None,
+        },
+        Instant::now() + Duration::from_secs(60),
+        |_| (),
+    )
+    .unwrap();
+    limited.request_id = number(117);
+    limited.usage.wall_ms = Some(1);
+    let first_index_limit = serde_json::to_string_pretty(&limited).unwrap() + "\n";
+
     // The rest is made up, each by changing one real result.
     let edit = |text: &str, old: &str, new: &str| {
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -1451,6 +1475,7 @@ fn samples() -> Vec<(&'static str, String)> {
         ("declarations", declarations),
         ("denied", denied),
         ("unsupported", unsupported),
+        ("first-index-limit", first_index_limit),
         ("unknown-version", version),
         ("unknown-status", new_status),
         ("unknown-failure-code", failure),
