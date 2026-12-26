@@ -268,7 +268,14 @@ fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_fi
     let roots = std::env::var_os("ZEXPLORE_ROWS_ROOTS").expect("ZEXPLORE_ROWS_ROOTS");
     for root in std::env::split_paths(&roots) {
         let project = Indexed::at(&root, Indexed::folder());
-        let names = project.names();
+        let copy = edited(&project);
+        let was: BTreeSet<_> = project.code().into_iter().map(|f| (f.0, f.2)).collect();
+        let changed = copy.code().into_iter().map(|f| (f.0, f.2));
+        let changed = changed.filter(|file| !was.contains(file)).count();
+        assert!(changed > 0);
+        // The words that the edits add too.
+        let mut names = project.names();
+        names.extend(copy.names());
         let mut asked = vec![BTreeSet::new(); 40];
         for (n, name) in names.iter().enumerate() {
             asked[n % 32].insert(name.clone());
@@ -278,31 +285,97 @@ fn exp_perf_001_the_rows_of_whole_repositories_are_the_places_that_the_parser_fi
             asked[32 + n % 8].insert(name.clone());
         }
         // Four threads, each with its own connection: one is slow on a large repository.
-        let differences = std::thread::scope(|scope| {
-            let project = &project;
-            let threads: Vec<_> = asked
-                .chunks(asked.len().div_ceil(4))
-                .map(|part| scope.spawn(move || project.differences(part)))
-                .collect();
-            let found = threads
-                .into_iter()
-                .flat_map(|thread| thread.join().unwrap());
-            found.collect::<Vec<_>>()
-        });
+        let compare = |project: &Indexed, what: &str| {
+            let differences = std::thread::scope(|scope| {
+                let threads: Vec<_> = asked
+                    .chunks(asked.len().div_ceil(4))
+                    .map(|part| scope.spawn(move || project.differences(part)))
+                    .collect();
+                let found = threads
+                    .into_iter()
+                    .flat_map(|thread| thread.join().unwrap());
+                found.collect::<Vec<_>>()
+            });
+            println!(
+                "{}, {what}: {} code files, {} names, {} questions, {} differences",
+                root.display(),
+                project.code().len(),
+                names.len(),
+                asked.len(),
+                differences.len()
+            );
+            assert!(
+                differences.is_empty(),
+                "{:#?}",
+                &differences[..differences.len().min(5)]
+            );
+        };
+        compare(&project, "clean build");
         println!(
-            "{}: {} code files, {} names, {} questions, {} differences",
-            root.display(),
-            project.code().len(),
-            names.len(),
-            asked.len(),
-            differences.len()
+            "{}: {changed} files changed or added by the edits",
+            root.display()
         );
-        assert!(
-            differences.is_empty(),
-            "{:#?}",
-            &differences[..differences.len().min(5)]
-        );
+        compare(&copy, "after edits");
     }
+}
+
+/// A copy of the code files in which, three times, a tenth of them are changed, deleted or copied
+/// to a new file at random, with an update after each time. The edits are the same in every run.
+fn edited(project: &Indexed) -> Indexed {
+    let own = Indexed::folder();
+    let files = own.join("files");
+    for (path, _, bytes) in project.code() {
+        let path = files.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let copy = Indexed::at(&files, own);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for round in 0..3 {
+        let code = copy.code();
+        for n in 0..(code.len() / 10).max(5) {
+            let (path, grammar, bytes) = &code[below(code.len())];
+            let at = files.join(path);
+            // Deleted a moment ago.
+            if !at.exists() {
+                continue;
+            }
+            let added = match grammar.language() {
+                Language::Python => "\nzx_new = 'zx_word.other \\x70arse'\n",
+                Language::TypeScript => "\nconst zxNew = 'zx_word';\nexport default zxNew;\n",
+                Language::Rust => "\nfn zx_new() { let zx_word = \"other\"; }\n",
+            };
+            match n % 5 {
+                0 => fs::write(&at, [bytes, added.as_bytes()].concat()).unwrap(),
+                1 => {
+                    // This can leave a file that the parser finds errors in, as an edit can.
+                    let mut lines: Vec<_> = bytes.split_inclusive(|b| *b == b'\n').collect();
+                    let from = below(lines.len().max(1)).min(lines.len());
+                    let to = lines.len().min(from + 1 + below(20));
+                    lines.drain(from..to);
+                    fs::write(&at, lines.concat()).unwrap();
+                }
+                2 => {
+                    let others: Vec<_> = code.iter().filter(|file| file.1 == *grammar).collect();
+                    fs::write(&at, &others[below(others.len())].2).unwrap();
+                }
+                3 => fs::remove_file(&at).unwrap(),
+                _ => {
+                    let name = at.file_name().unwrap().to_str().unwrap();
+                    let new = at.with_file_name(format!("zx{round}_{n}_{name}"));
+                    fs::write(new, bytes).unwrap();
+                }
+            }
+        }
+        copy.updater.update(Allowed::default()).unwrap();
+    }
+    copy
 }
 
 /// EXP-COV-003, ZEXP-153: a name is found however an escape spells it, beside any other escape, and
