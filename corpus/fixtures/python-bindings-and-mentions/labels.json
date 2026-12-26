@@ -335,6 +335,26 @@
         "results": [{"symbol": "app.py#start", "depth": 1, "certainty": "certain"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-deepen-two",
+      "operation": "callers",
+      "subject": "app.py#deepen",
+      "depth": 2,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "app.py#start", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      },
+      "note": "At depth two the search expands start. Its entry in pyproject.toml makes the answer partial without adding a call."
+    },
+    {
+      "id": "callers-start",
+      "operation": "callers",
+      "subject": "app.py#start",
+      "depth": 1,
+      "expected": {"completeness": "partial", "results": [], "blockers": []},
+      "note": "The entry point in pyproject.toml makes this empty answer unknown."
     }
   ],
   "other_blockers": [

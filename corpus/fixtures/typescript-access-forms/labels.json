@@ -453,6 +453,18 @@
         "results": [{"symbol": "src/box.ts#growAll", "depth": 1, "certainty": "possible"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-current",
+      "operation": "callers",
+      "subject": "src/config.ts#parseConfig",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/uses.ts#read", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      },
+      "note": "One caller with two sites on the same line, e12 by a quoted key and e13 by a dot. load calls the legacy parser."
     }
   ]
 }
