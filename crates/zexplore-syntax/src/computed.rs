@@ -20,10 +20,22 @@ pub(crate) fn members(root: Node, language: Language, source: &[u8]) -> Computed
         Language::Python => names_of_patch(root, source),
         _ => Vec::new(),
     };
+    let mut declare_end = 0;
     each_node(root, |here| {
         let place = match language {
             Language::Python => in_python(here, source, &patches),
             _ => {
+                let node = here.node;
+                if node.kind() == "ambient_declaration" {
+                    declare_end = declare_end.max(node.end_byte());
+                }
+                // This walk visits the children before continuing past the declaration.
+                if node.start_byte() >= declare_end
+                    && node.kind() == "property_identifier"
+                    && here.parent().is_some_and(|p| p.node.kind() == "enum_body")
+                {
+                    found.implicit_enum_members.push(position(node));
+                }
                 if let Some((name, key)) = constant(here, source) {
                     let at = position(name);
                     found.constants.push(at);
@@ -943,10 +955,6 @@ fn constant<'t>(here: At<'_, 't>, source: &[u8]) -> Option<(Node<'t>, Option<Con
             (name, unwrapped(value))
         }
         "enum_assignment" => (field(node, "name")?, field(node, "value")?),
-        // Without a value it is a number.
-        "property_identifier" if here.parent()?.node.kind() == "enum_body" => {
-            return Some((node, Some(ConstantKey::Number)));
-        }
         _ => return None,
     };
     let is_symbol = value.kind() == "call_expression"

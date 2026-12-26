@@ -11,8 +11,19 @@ use super::rebound::When;
 use super::{Item, Key, Tables, World};
 use crate::facts::{
     Binding, ConstantKey, DefinitionId, Export, Holds, ImportId, Language, Position, Qualifier,
-    ScopeId, ScopeKind, SiteKind, SymbolKind,
+    ScopeId, ScopeKind, Site, SiteKind, SymbolKind,
 };
+use crate::lang::Grammar;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CLASS_KEY_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn class_key_step() {
+    CLASS_KEY_STEPS.update(|steps| steps + 1);
+}
 
 /// How many imports, re-exports and supertypes a lookup follows one inside another.
 const MAX_CHAIN: usize = 64;
@@ -166,6 +177,10 @@ pub(super) struct Kept<T> {
     limited: bool,
 }
 
+pub(super) type ClassKeys<'a> =
+    HashMap<(usize, Position), (Kept<Option<&'a ConstantKey>>, Vec<Key>)>;
+type ClassKeyValues<'a> = HashMap<(usize, Position, Option<&'a str>), &'a ConstantKey>;
+
 impl<T> Kept<T> {
     pub fn new(answer: T, trail: &Trail) -> Kept<T> {
         Kept {
@@ -236,6 +251,57 @@ impl Trail {
 }
 
 impl<'a> Tables<'a> {
+    /// Find each written key's site and resolve it once, recording what made the answer.
+    pub(super) fn computed_class_keys(&self) -> ClassKeys<'a> {
+        let mut values = ClassKeyValues::new();
+        for (file, entry) in self.files.iter().enumerate() {
+            for &at in entry.facts.computed.implicit_enum_numbers(&entry.path) {
+                #[cfg(test)]
+                class_key_step();
+                values.insert((file, at, None), &ConstantKey::Number);
+            }
+            for value in &entry.facts.computed.key_values {
+                #[cfg(test)]
+                class_key_step();
+                values
+                    .entry((file, value.at, value.member.as_deref()))
+                    .or_insert(&value.key);
+            }
+        }
+
+        let mut keys = ClassKeys::new();
+        for (file, entry) in self.files.iter().enumerate() {
+            let members = entry
+                .facts
+                .scopes
+                .iter()
+                .flat_map(|scope| &scope.computed_class_members);
+            let mut sites: HashMap<_, _> = members
+                .filter_map(|member| member.key.map(|at| (at, None)))
+                .collect();
+            if sites.is_empty() {
+                continue;
+            }
+            for site in &entry.facts.sites {
+                #[cfg(test)]
+                class_key_step();
+                if let Some(first) = sites.get_mut(&site.name.at) {
+                    first.get_or_insert(site);
+                }
+            }
+            for site in sites.into_values().flatten() {
+                // Give each key its own lookup limits and caches so that its answer does not
+                // depend on which other keys or calls have been looked up.
+                let world = World::over(self);
+                let trail = &mut Trail::unreported();
+                let key = world.constant_class_key(file, site, &values, trail);
+                let noted = world.noted_since(0, |_| true);
+                keys.insert((file, site.name.at), (Kept::new(key, trail), noted));
+            }
+        }
+        keys
+    }
+
     /// The classes of [`Adrift`], by the names that their members have.
     pub(super) fn classes_adrift(&self) -> HashMap<&'a str, Vec<Adrift>> {
         let world = World::over(self);
@@ -551,8 +617,7 @@ impl World<'_> {
     /// it exports. In a declaration file that is all of it.
     fn shown(&self, file: usize, s: ScopeId, name: &str, trail: &mut Trail) -> Option<Found> {
         let path = &self.files[file].path;
-        let ends = [".d.ts", ".d.mts", ".d.cts"];
-        if ends.iter().any(|end| path.ends_with(end)) {
+        if Grammar::is_typescript_declaration_file(path) {
             return self.bound(file, s, name, None, false, trail);
         }
         self.note(Key::Name {
@@ -1827,19 +1892,17 @@ impl World<'_> {
     }
 
     /// What a computed class key can be proved to name through a literal constant.
-    fn constant_class_key(
+    fn constant_class_key<'facts>(
         &self,
         file: usize,
-        at: Position,
+        site: &Site,
+        values: &ClassKeyValues<'facts>,
         trail: &mut Trail,
-    ) -> Option<&ConstantKey> {
-        let site = self.files[file]
-            .facts
-            .sites
-            .iter()
-            .find(|s| s.name.at == at)?;
+    ) -> Option<&'facts ConstantKey> {
+        #[cfg(test)]
+        class_key_step();
         let lookup = |name, trail: &mut Trail| {
-            self.lexical(file, site.scope, name, at, Want::Value, trail)
+            self.lexical(file, site.scope, name, site.name.at, Want::Value, trail)
                 .one()
         };
         let (item, property) = match &site.qualifier {
@@ -1881,10 +1944,9 @@ impl World<'_> {
                 return None;
             }
         }
-        facts.computed.key_values.iter().find_map(|value| {
-            (value.at == declaration.name.at && value.member.as_deref() == property)
-                .then_some(&value.key)
-        })
+        values
+            .get(&(target_file, declaration.name.at, property))
+            .copied()
     }
 
     /// Only namespaces and enums give a constant without making a runtime receiver lookup.
@@ -1913,13 +1975,20 @@ impl World<'_> {
             .computed_class_members
             .iter()
             .any(|member| {
+                #[cfg(test)]
+                class_key_step();
                 if member.is_static != statics || fields_only && !member.is_field {
                     return false;
                 }
-                match member
+                let key = member
                     .key
-                    .and_then(|at| self.constant_class_key(file, at, &mut trail.apart()))
-                {
+                    .and_then(|at| self.class_keys.get(&(file, at)))
+                    .and_then(|(key, noted)| {
+                        // Even a proved different name can change after an edit.
+                        self.keys.borrow_mut().extend(noted.iter().cloned());
+                        *key.get(trail)
+                    });
+                match key {
                     Some(ConstantKey::Written(key)) => key == name,
                     Some(ConstantKey::Number) => {
                         name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.'))

@@ -55,6 +55,28 @@ fn names(f: &FileFacts) -> Vec<&str> {
 }
 
 #[test]
+fn zexp_187_exp_cov_002_implicit_enum_keys_need_a_runtime_declaration() {
+    let source = "enum Local { First }\n\
+        declare enum Direct { Second }\n\
+        declare namespace N { enum Nested { Third } }\n\
+        declare module 'host' { enum InModule { Fourth } }\n\
+        declare global { enum Global { Fifth } }\n\
+        const enum LocalConst { Sixth }\n\
+        declare const enum ExternalConst { Seventh }";
+    let facts = facts(Grammar::TypeScript, source);
+    let implicit: Vec<_> = facts
+        .computed
+        .implicit_enum_numbers("source.ts")
+        .iter()
+        .map(|at| at.line)
+        .collect();
+    assert_eq!(implicit, [1, 6]);
+    for file in ["source.d.ts", "source.d.mts", "source.d.cts"] {
+        assert!(facts.computed.implicit_enum_numbers(file).is_empty());
+    }
+}
+
+#[test]
 fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
     let mut checked = 0;
     let mut beyond_syntax = Vec::new();

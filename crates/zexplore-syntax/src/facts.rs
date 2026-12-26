@@ -393,6 +393,10 @@ pub struct ComputedMembers {
     /// The names of the TypeScript constants whose value is written out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constants: Vec<Position>,
+    /// Members with no initializer in an enum outside a `declare` block. They count as
+    /// numbers only in a file that can supply the runtime enum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicit_enum_members: Vec<Position>,
     /// Constant declarations whose values can be compared with a written member's name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_values: Vec<ClassKeyValue>,
@@ -413,6 +417,14 @@ pub enum ConstantKey {
 }
 
 impl ComputedMembers {
+    /// The enum values the language supplies in a file that makes the enum.
+    pub fn implicit_enum_numbers(&self, path: &str) -> &[Position] {
+        if crate::lang::Grammar::is_typescript_declaration_file(path) {
+            return &[];
+        }
+        &self.implicit_enum_members
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }

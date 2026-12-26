@@ -17,3 +17,12 @@ export class StaticCase extends Base {
     static [key]() { return "static computed"; }
     static go() { return this.load(); }
 }
+
+declare enum ExternalKeys { Runtime }
+
+export class AmbientCase {
+    load() { return "ambient written"; }
+    loads() { return "ambient control"; }
+    [ExternalKeys.Runtime]() { return "ambient computed"; }
+    go() { return this.load(); }
+}

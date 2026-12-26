@@ -531,7 +531,14 @@ impl Update<'_> {
                 .prepare_cached("INSERT OR IGNORE INTO own_export VALUES (?, ?, ?, ?)")?
                 .execute(params![id, name, at.line, at.column])?;
         }
-        for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
+        let constants = facts.iter().flat_map(|facts| {
+            let computed = &facts.computed;
+            computed
+                .constants
+                .iter()
+                .chain(computed.implicit_enum_numbers(&file.path))
+        });
+        for at in constants {
             self.0
                 .prepare_cached("INSERT OR IGNORE INTO written_constant VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;

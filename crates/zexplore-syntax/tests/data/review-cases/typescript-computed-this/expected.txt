@@ -2,6 +2,9 @@
 # InstanceCase.go and StaticCase.go run the computed methods. The parser
 # keeps the written load methods as inferred targets and leaves the calls open.
 # InstanceCase's static loads is on the other side of the computed member.
+# AmbientCase.go can call the computed method when the runtime supplies
+# ExternalKeys.Runtime = 'load'. The declaration left the value unstated.
 a.ts:6 load calls Inferred ~> a.ts#InstanceCase.load
 a.ts:9 loads calls Syntactic -> a.ts#InstanceCase.loads
 a.ts:18 load calls Inferred ~> a.ts#Base.load
+a.ts:27 load calls Inferred ~> a.ts#AmbientCase.load

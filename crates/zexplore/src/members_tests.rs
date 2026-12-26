@@ -2791,7 +2791,8 @@ fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
     let prelude = "const key = process.env.ZEXP_FIXTURE_KEY;\n\
                    const fixed = 'other';\n\
                    const Flags = { Other: 'other' } as const;\n\
-                   enum Keys { Other = 'other' }\n";
+                   enum Keys { Other = 'other' }\n\
+                   enum Numeric { First, Next }\n";
     for (prefix, opposite) in [("", "static "), ("static ", "")] {
         let load = format!("{prefix}load() {{}} {prefix}loads() {{}}");
         let go = format!("{prefix}go() {{ this.load(); }}");
@@ -2858,22 +2859,32 @@ fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
                 true,
             );
         }
-        for key in [
-            "'other'",
-            "Symbol.iterator",
-            "fixed",
-            "Keys.Other",
-            "Flags.Other",
+        for (key, declaration) in [
+            ("'other'", ""),
+            ("Symbol.iterator", ""),
+            ("fixed", ""),
+            ("Keys.Other", ""),
+            ("Numeric.Next", ""),
+            ("Flags.Other", ""),
+            ("Declared", "declare const Declared = 'other';"),
+            ("Ambient.Other", "declare enum Ambient { Other = 'other' }"),
+            ("N.Other", "declare namespace N { const Other = 'other'; }"),
         ] {
             ask(
                 key,
-                format!("class A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                format!("{declaration}\nclass A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
                 false,
             );
         }
         for (key, declaration) in [
             ("matching", "const matching = 'load';"),
             ("Matching.Load", "enum Matching { Load = 'load' }"),
+            ("Ambient.Key", "declare enum Ambient { Key }"),
+            ("Ambient.Key", "declare const enum Ambient { Key }"),
+            (
+                "N.Ambient.Key",
+                "declare namespace N { enum Ambient { Key } }",
+            ),
             ("Flags.Other", "Flags.Other = key as any;"),
         ] {
             ask(
@@ -2896,6 +2907,97 @@ fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_enum_keys_in_declaration_files_remain_open() {
+    let source = "import { Keys } from './keys';\n\
+        class A { load() {} loads() {} [Keys.Dynamic]() {} go() { this.load(); } }";
+    let project = resolved(
+        "computed-enum-declaration",
+        &[
+            ("keys.d.ts", "export enum Keys { Dynamic }"),
+            ("a.ts", source),
+        ],
+    );
+    let result = project.ask(in_file("load", "a.ts"));
+    let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+        panic!("expected references");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .filter(|s| s.kind == EdgeKind::Calls)
+        .map(|s| s.evidence.class)
+        .collect();
+    assert_eq!(
+        (result.status, calls.as_slice()),
+        (Status::Partial, &[EvidenceClass::Inferred][..])
+    );
+    assert!(codes(&result).iter().any(|code| code == "unresolved_sites"));
+}
+
+/// ZEXP-187. The runtime value of an uninitialized ambient enum member can
+/// spell `load`. `loads` is a distinct method, and the read can also name it.
+#[test]
+fn exp_cov_002_exp_cov_003_zexp_187_reads_using_implicit_enum_keys() {
+    for (declaration, key, expected) in [
+        ("declare enum E { A }", "E.A", Status::Partial),
+        ("declare const enum E { A }", "E.A", Status::Partial),
+        (
+            "declare namespace N { enum E { A } }",
+            "N.E.A",
+            Status::Partial,
+        ),
+        ("enum E { A, B }", "E.B", Status::Complete),
+        ("const enum E { A }", "E.A", Status::Complete),
+        ("declare enum E { A = 'other' }", "E.A", Status::Complete),
+        ("declare const key = 'other';", "key", Status::Complete),
+        (
+            "declare namespace N { const key = 'other'; }",
+            "N.key",
+            Status::Complete,
+        ),
+    ] {
+        let source = format!(
+            "{declaration}\n\
+            const o = {{ load() {{ return 1; }}, loads() {{ return 2; }} }};\n\
+            export const selected = o[{key}];"
+        );
+        let project = resolved("computed-ambient-enum-read", &[("a.ts", &source)]);
+        let result = project.ask(in_file("load", "a.ts"));
+        assert_eq!(result.status, expected, "{declaration}");
+        assert_eq!(
+            codes(&result).iter().any(|code| code == "computed_member"),
+            expected == Status::Partial,
+            "{declaration}"
+        );
+    }
+    let source = "import { Keys } from 'keys';\n\
+        const o = { load() { return 1; }, loads() { return 2; } };\n\
+        export const selected = o[Keys.Dynamic];";
+    for (path, expected) in [
+        ("keys.d.ts", Status::Partial),
+        ("keys.d.mts", Status::Partial),
+        ("keys.d.cts", Status::Partial),
+        ("keys.ts", Status::Complete),
+    ] {
+        let config = format!(r#"{{"compilerOptions":{{"paths":{{"keys":["./{path}"]}}}}}}"#);
+        let project = resolved(
+            "computed-ambient-enum-declaration-read",
+            &[
+                ("tsconfig.json", &config),
+                (path, "export enum Keys { Dynamic }"),
+                ("a.ts", source),
+            ],
+        );
+        let result = project.ask(in_file("load", "a.ts"));
+        assert_eq!(result.status, expected, "{path}");
+        assert_eq!(
+            codes(&result).iter().any(|code| code == "computed_member"),
+            expected == Status::Partial,
+            "{path}"
+        );
+    }
 }
 
 /// A written field or getter can supply a function. A matching computed

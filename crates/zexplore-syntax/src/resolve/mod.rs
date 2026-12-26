@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
-use lookup::{Adrift, Ancestor, Found, Kept, Trail, Unnamed};
+use lookup::{Adrift, Ancestor, ClassKeys, Found, Kept, Trail, Unnamed};
 
 use crate::edges::{Edge, Outcome, Target};
 use crate::evidence::Producer;
@@ -318,6 +318,8 @@ struct Tables<'a> {
     cycles: OnceLock<Vec<bool>>,
     /// Whether a TypeScript class has a member whose name is not written out.
     any_unread: bool,
+    /// The meaning of each computed class key and the lookups it needed.
+    class_keys: ClassKeys<'a>,
 }
 
 /// The tables, with what the lookups of one file keep.
@@ -387,6 +389,7 @@ impl<'a> Tables<'a> {
             unnamed: HashMap::new(),
             cycles: OnceLock::new(),
             any_unread: false,
+            class_keys: ClassKeys::new(),
         };
         tables.index();
         tables.configure(project);
@@ -402,6 +405,9 @@ impl<'a> Tables<'a> {
         tables.unnamed = tables.unnamed_classes();
         let mut scopes = tables.files.iter().flat_map(|file| &file.facts.scopes);
         tables.any_unread = scopes.any(|s| !s.computed_class_members.is_empty());
+        if tables.any_unread {
+            tables.class_keys = tables.computed_class_keys();
+        }
         tables
     }
 
@@ -835,6 +841,131 @@ mod tests {
     use crate::lang::extract;
 
     struct Files(BTreeMap<String, (Vec<u8>, Option<FileFacts>)>);
+
+    #[test]
+    fn zexp_182_exp_cov_002_computed_key_work_grows_at_most_quadratically() {
+        use std::fmt::Write;
+
+        let count = |size| {
+            let mut source = String::new();
+            for i in 0..size {
+                writeln!(source, "const K{i} = 'other{i}';").unwrap();
+            }
+            source.push_str("export class C {\n  load() {}\n  loads() {}\n");
+            for i in 0..size {
+                writeln!(source, "  [K{i}]() {{}}").unwrap();
+            }
+            source.push_str("  go() {\n");
+            source.push_str(&"    this.load();\n".repeat(size));
+            source.push_str("  }\n}\n");
+            let facts = extract(Grammar::TypeScript, source.as_bytes());
+            let project = Files(BTreeMap::from([(
+                "a.ts".to_string(),
+                (source.into_bytes(), Some(facts)),
+            )]));
+            lookup::CLASS_KEY_STEPS.set(0);
+            let resolved = resolve_on(&project, NonZeroUsize::MIN);
+            assert_eq!(
+                resolved["a.ts"]
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.name.text == "load")
+                    .count(),
+                size
+            );
+            lookup::CLASS_KEY_STEPS.get()
+        };
+        let (small, large) = (count(32), count(64));
+        eprintln!("computed class key steps: {small} at 32, {large} at 64");
+        assert!(small > 0 && large <= 4 * small);
+    }
+
+    #[test]
+    fn zexp_182_exp_cov_002_each_caller_records_the_lookups_of_a_computed_key() {
+        use crate::edges::EdgeKind;
+
+        let module = |source: &str| {
+            (
+                source.as_bytes().to_vec(),
+                Some(extract(Grammar::TypeScript, source.as_bytes())),
+            )
+        };
+        let base = "import { Keys } from './keys';\n\
+                    export class Base { load() {} loads() {} [Keys.alternate]() {} }";
+        let derived = "import { Base } from './base';\n\
+                       export class Derived extends Base { run() { this.load(); this.load(); } }";
+        let mut project = Files(BTreeMap::from([
+            (
+                "keys.ts".to_owned(),
+                module("export const Keys = { alternate: 'loads' } as const;"),
+            ),
+            ("base.ts".to_owned(), module(base)),
+            ("a.ts".to_owned(), module(derived)),
+            (
+                "b.ts".to_owned(),
+                module(&derived.replace("Derived", "Another")),
+            ),
+        ]));
+        let verify = |project: &Files, complete, assigned: bool| {
+            let resolved = resolve_on(project, NonZeroUsize::new(2).unwrap());
+            for path in ["a.ts", "b.ts"] {
+                let file = &resolved[path];
+                let calls: Vec<_> = file
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.kind == EdgeKind::Calls && edge.name.text == "load")
+                    .collect();
+                assert_eq!(calls.len(), 2, "{path}");
+                for edge in calls {
+                    match &edge.outcome {
+                        Outcome::Exact { to } if complete => assert_eq!(to.path, "base.ts"),
+                        Outcome::Dispatch {
+                            to,
+                            complete: claimed,
+                            ..
+                        } => {
+                            assert_eq!(to.path, "base.ts");
+                            assert_eq!(*claimed, complete);
+                        }
+                        outcome => panic!("{path}: {outcome:?}"),
+                    }
+                    let keys = [
+                        Key::Name {
+                            path: "base.ts".to_owned(),
+                            name: "Keys".to_owned(),
+                        },
+                        Key::Name {
+                            path: "keys.ts".to_owned(),
+                            name: "Keys".to_owned(),
+                        },
+                        Key::Replaced("alternate".to_owned()),
+                    ];
+                    for key in keys
+                        .into_iter()
+                        .chain((!assigned).then_some(Key::Rewritten))
+                    {
+                        assert!(
+                            file.lookups
+                                .get(&key)
+                                .is_some_and(|sites| sites.contains(&edge.name.at)),
+                            "{path}: {key:?}"
+                        );
+                    }
+                }
+            }
+        };
+        verify(&project, true, false);
+        let keys = project.0.get_mut("keys.ts").unwrap();
+        *keys = module("export const Keys = { alternate: 'load' } as const;");
+        verify(&project, false, false);
+        let keys = project.0.get_mut("keys.ts").unwrap();
+        *keys = module("export const Keys = { alternate: 'loads' } as const;");
+        project.0.insert(
+            "change.ts".to_owned(),
+            module("import { Keys } from './keys';\nKeys.alternate = 'load';"),
+        );
+        verify(&project, false, true);
+    }
 
     impl Project for Files {
         fn paths(&self) -> Vec<String> {
