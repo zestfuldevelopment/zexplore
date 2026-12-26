@@ -20,6 +20,7 @@ mod held;
 mod lookup;
 mod modules;
 mod outside;
+mod patterns;
 mod rebound;
 
 use std::cell::RefCell;
@@ -28,7 +29,7 @@ use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use config::{Crate, Package, TsConfig, ancestors, join, parent};
 use lookup::{Adrift, Ancestor, ClassKeys, Found, Kept, Trail, Unnamed};
@@ -244,8 +245,14 @@ type Impls = HashMap<Item, Vec<Impl>>;
 /// The scopes of the `impl` blocks of each trait.
 type TraitImpls = HashMap<Item, Vec<(usize, ScopeId)>>;
 
-/// What a module offers under a name, the keys that gave it, and whether a guess did.
-type Memo = HashMap<(Item, String), (Found, Vec<Key>, bool)>;
+/// A module member and the lookup keys, guesses and alternatives that led to it.
+struct CachedMember {
+    found: Found,
+    keys: Vec<Key>,
+    guessed: bool,
+    alternatives: BTreeSet<(Item, Item)>,
+}
+type Memo = HashMap<(Item, String), CachedMember>;
 
 /// What the types below another have under a name.
 struct Below {
@@ -275,7 +282,9 @@ struct Tables<'a> {
     python_dirs: Vec<String>,
     /// By path, with every file that was read for it.
     tsconfigs: BTreeMap<String, (TsConfig, Vec<String>)>,
-    packages: Vec<Package>,
+    packages: HashMap<String, Arc<Package>>,
+    /// By manifest path, including unnamed and unreadable manifests.
+    manifests: RwLock<HashMap<String, Option<Arc<Package>>>>,
     crates: Vec<Crate>,
     rust_children: RustChildren,
     rust_parents: RustParents,
@@ -372,7 +381,8 @@ impl<'a> Tables<'a> {
             by_path,
             python_dirs: Vec::new(),
             tsconfigs: BTreeMap::new(),
-            packages: Vec::new(),
+            packages: HashMap::new(),
+            manifests: RwLock::default(),
             crates: Vec::new(),
             rust_children: HashMap::new(),
             rust_parents: HashMap::new(),
@@ -496,6 +506,20 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// An import can also reach a folder without any TypeScript files of
+    /// its own. Read such a manifest the first time that folder is probed.
+    fn manifest(&self, path: &str, bytes: &[u8]) -> Option<Arc<Package>> {
+        if let Some(known) = self.manifests.read().unwrap().get(path) {
+            return known.clone();
+        }
+        self.manifests
+            .write()
+            .unwrap()
+            .entry(path.to_owned())
+            .or_insert_with(|| Package::read(parent(path), bytes).map(Arc::new))
+            .clone()
+    }
+
     fn configure(&mut self, project: &'a dyn Project) {
         let mut dirs: BTreeMap<Language, BTreeSet<&str>> = BTreeMap::new();
         for file in &self.files {
@@ -508,9 +532,11 @@ impl<'a> Tables<'a> {
         self.python_dirs.sort();
         for dir in dirs.get(&Language::TypeScript).into_iter().flatten() {
             if let Some(path) = join(dir, "package.json")
-                && let Some(package) = project.config(&path).and_then(|b| Package::read(dir, b))
+                && let Some(package) = project.config(&path).and_then(|b| self.manifest(&path, b))
+                && let Some(name) = &package.name
             {
-                self.packages.push(package);
+                // The last directory in sorted order wins for duplicate names.
+                self.packages.insert(name.clone(), package);
             }
             let Some(path) = join(dir, "tsconfig.json") else {
                 continue;
@@ -994,6 +1020,82 @@ mod tests {
         }
     }
 
+    /// ZEXP-164, ZEXP-165, EXP-ACC-002, EXP-COV-002. Only load is imported.
+    /// Adding unrelated packages and patterns beside it must not increase
+    /// the work of each lookup. Count probes, bytes reparsed and file keys
+    /// after the shared tables have been built.
+    #[test]
+    fn exp_cov_002_imports_do_not_scan_unrelated_packages_or_entries() {
+        use serde_json::json;
+        let measure = |width| {
+            let mut files = Files(BTreeMap::new());
+            let mut package = json!({
+                "name": "@scope/pkg", "main": "./load.ts",
+                "exports": {"./*": "./*.ts"},
+                "typesVersions": {"*": {"*": ["*.ts"]}}
+            });
+            let mut root = json!({"imports": {"#*": "./pkg/*.ts"}});
+            let mut paths = json!({"alias/*": ["./pkg/*.ts"]});
+            let source = b"export function load() {} export function loadLine() {}";
+            let facts = extract(Grammar::TypeScript, source);
+            for path in ["app.ts", "pkg/load.ts", "pkg/loadLine.ts"] {
+                files
+                    .0
+                    .insert(path.into(), (source.to_vec(), Some(facts.clone())));
+            }
+            for i in 0..width {
+                files.0.insert(
+                    format!("other{i}/package.json"),
+                    (
+                        json!({"name": format!("other{i}")})
+                            .to_string()
+                            .into_bytes(),
+                        None,
+                    ),
+                );
+                files.0.insert(
+                    format!("other{i}/index.ts"),
+                    (source.to_vec(), Some(facts.clone())),
+                );
+                package["exports"][format!("./*{i}")] = json!("./loadLine.ts");
+                package["typesVersions"][format!("={i}")] =
+                    json!({format!("*{i}"): ["loadLine.ts"]});
+                root["imports"][format!("#*{i}")] = json!("./pkg/loadLine.ts");
+                paths[format!("alias/*{i}")] = json!(["./pkg/loadLine.ts"]);
+            }
+            for (path, json) in [
+                ("package.json", root),
+                ("pkg/package.json", package),
+                (
+                    "tsconfig.json",
+                    json!({"compilerOptions": {"paths": paths}}),
+                ),
+            ] {
+                files
+                    .0
+                    .insert(path.into(), (json.to_string().into_bytes(), None));
+            }
+            let tables = Tables::new(&files);
+            let world = World::over(&tables);
+            ["@scope/pkg/load", "#load", "alias/load", "./pkg"].map(|name| {
+                config::PROBES.set(0);
+                let mut trail = Trail::of_an_edge();
+                let modules::Module::Found {
+                    item: Item::File(file),
+                    guessed: false,
+                } = world.typescript_module(world.by_path["app.ts"], name, &mut trail)
+                else {
+                    panic!("{name}")
+                };
+                assert_eq!(world.files[file].path, "pkg/load.ts");
+                assert!(trail.alternatives.is_empty());
+                config::PROBES.get() + world.keys.take().len()
+            })
+        };
+        let counts = [32, 64].map(measure);
+        assert_eq!(counts[0], counts[1]);
+    }
+
     /// EXP-COV-002, EXP-COV-003, ZEXP-116. Vary one dimension at a time:
     /// one export for many calls, then one call for many exports. Both the
     /// work and the number of candidates should roughly double.
@@ -1118,7 +1220,7 @@ mod tests {
         found.retain(|item| *item != Item::Open);
         assert!(matches!(found[..], [Item::Def(f, _)] if f == last));
         let answers = world.memo.borrow();
-        let behind = answers.values().map(|(_, keys, _)| keys.len());
+        let behind = answers.values().map(|entry| entry.keys.len());
         behind.sum::<usize>() + world.keys.borrow().len()
     }
 

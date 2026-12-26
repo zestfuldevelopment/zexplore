@@ -279,6 +279,22 @@
         {"symbol": "app.py#parse_config_line", "depth": 2, "certainty": "possible"},
         {"symbol": "app.py#parse_config", "depth": 3, "certainty": "possible"}
       ]}
+    },
+    {
+      "id": "path-callback", "operation": "path",
+      "subject": "app.py#run_line", "destination": "app.py#parse_config",
+      "expected": {"completeness": "partial", "blockers": ["e3"], "results": [
+        {"edge": "e4", "symbol": "app.py#run", "depth": 1, "certainty": "certain"},
+        {"edge": "e3", "symbol": "app.py#parse_config_line", "depth": 2, "certainty": "possible"},
+        {"edge": "e1", "symbol": "app.py#parse_config", "depth": 3, "certainty": "certain"}
+      ]},
+      "note": "The argument on line 18 is a reference. Calling it on line 14 needs a possible step. The last call is certain on its own."
+    },
+    {
+      "id": "path-verified-empty", "operation": "path",
+      "subject": "app.py#parse_config", "destination": "app.py#parse_config_line",
+      "expected": {"completeness": "complete", "blockers": [], "results": []},
+      "note": "The parser calls only len. The line parser calls it in the opposite direction."
     }
   ]
 }

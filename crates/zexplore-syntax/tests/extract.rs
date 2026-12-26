@@ -20,7 +20,7 @@ fn fixtures() -> Vec<PathBuf> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.join("labels.json").is_file())
         .collect();
-    assert_eq!(found.len(), 16, "{found:?}");
+    assert_eq!(found.len(), 17, "{found:?}");
     found
 }
 

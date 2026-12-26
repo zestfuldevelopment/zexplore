@@ -953,6 +953,23 @@
       "subject": "app/legacy.py#parse_config", "depth": 1,
       "expected": {"completeness": "complete", "results": [], "blockers": []},
       "note": "Only the builtin len runs here. There is no in-snapshot callee."
+    },
+    {
+      "id": "path-direct", "operation": "path",
+      "subject": "app/loader.py#load", "destination": "app/config.py#parse_config",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e13", "symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The re-export adds no call. The legacy parser is a different symbol."
+    },
+    {
+      "id": "path-diamond", "operation": "path",
+      "subject": "app/loader.py#start", "destination": "app/config.py#parse_config",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e15", "symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+        {"edge": "e13", "symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Both load and reload call the current parser. The definition of load comes first, so its two-step path wins."
     }
   ]
 }

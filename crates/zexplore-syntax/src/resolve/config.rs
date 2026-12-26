@@ -3,13 +3,26 @@
 //! All three are data from the repository. Nothing in them is run, and a part that cannot be
 //! read is left out, so that its imports stay unresolved.
 
+use super::patterns::Patterns;
 use serde_json::Value;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn probe() {
+    PROBES.set(PROBES.get() + 1);
+}
 
 /// How many `extends` a `tsconfig.json` is followed through.
 const MAX_EXTENDS: u32 = 16;
 
 /// JSON with the comments and trailing commas that `tsconfig.json` allows.
 pub(super) fn jsonc(bytes: &[u8]) -> Option<Value> {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + bytes.len());
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -99,8 +112,10 @@ pub(super) fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
 pub(super) struct TsConfig {
     /// The directory that `baseUrl` names.
     pub base_url: Option<String>,
+    /// The suffixes to try before a source extension, in compiler order.
+    pub suffixes: Vec<String>,
     /// The `paths` patterns with their targets, each target relative to the root.
-    pub paths: Vec<(String, Vec<String>)>,
+    pub paths: Patterns,
 }
 
 /// Reads the `tsconfig.json` at `path`. `read` gives the bytes of a configuration file.
@@ -138,6 +153,7 @@ pub(super) fn tsconfig<'a>(
     // The first that sets a value wins: the file itself, then what it extends.
     let mut base_url = None;
     let mut paths = None;
+    let mut suffixes = None;
     for (path, json) in &chain {
         let options = &json["compilerOptions"];
         let dir = parent(path);
@@ -145,6 +161,16 @@ pub(super) fn tsconfig<'a>(
             && let Some(url) = options["baseUrl"].as_str()
         {
             base_url = join(dir, url);
+        }
+        if suffixes.is_none()
+            && let Some(list) = options["moduleSuffixes"].as_array()
+        {
+            suffixes = Some(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            );
         }
         if paths.is_none()
             && let Some(map) = options["paths"].as_object()
@@ -154,20 +180,25 @@ pub(super) fn tsconfig<'a>(
             paths = Some((own, dir.to_string(), map.clone()));
         }
     }
-    let paths = paths.map_or_else(Vec::new, |(own, dir, map)| {
+    let mut indexed = Patterns::default();
+    if let Some((own, dir, map)) = paths {
         let from = own.or_else(|| base_url.clone()).unwrap_or(dir);
-        map.into_iter()
-            .map(|(pattern, targets)| {
-                let targets = targets.as_array().into_iter().flatten();
-                let targets = targets
-                    .filter_map(|t| t.as_str())
-                    .filter_map(|t| joined(&from, t))
-                    .collect();
-                (pattern, targets)
-            })
-            .collect()
-    });
-    Some(TsConfig { base_url, paths })
+        for (pattern, targets) in map {
+            let targets = targets
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|t| joined(&from, t))
+                .collect();
+            indexed.add(&pattern, targets);
+        }
+    }
+    Some(TsConfig {
+        base_url,
+        paths: indexed,
+        suffixes: suffixes.unwrap_or_default(),
+    })
 }
 
 /// The file that `extends` names. A package outside the repository is not found.
@@ -199,67 +230,139 @@ fn extended<'a>(
     None
 }
 
-/// A `package.json` that names itself.
-#[derive(Clone, Debug)]
+/// The parts of a manifest used for imports. A folder may have no package name.
 pub(super) struct Package {
     pub dir: String,
-    pub name: String,
-    json: Value,
+    pub name: Option<String>,
+    pub folder: Vec<String>,
+    pub imports: Option<Patterns>,
+    exports: Option<Patterns>,
+    versions: Patterns,
+    types: String,
+    root: Vec<String>,
+    main: Option<String>,
+}
+
+pub(super) struct PackageEntries {
+    pub paths: Vec<String>,
+    /// A type redirect leaves the ordinary runtime path available too.
+    pub also_plain: bool,
+    /// A working main replaces the implicit index at the package root.
+    pub main: Option<String>,
 }
 
 impl Package {
     pub fn read(dir: &str, bytes: &[u8]) -> Option<Package> {
         let json = jsonc(bytes)?;
-        let name = json["name"].as_str()?.to_string();
+        let fields = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .filter_map(|&field| json[field].as_str().map(str::to_owned))
+                .collect()
+        };
+        let types = ["types", "typings", "main"]
+            .into_iter()
+            .find_map(|field| json[field].as_str())
+            .unwrap_or("index")
+            .to_owned();
+        let mut versions = Patterns::default();
+        for rules in json["typesVersions"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+        {
+            for (pattern, values) in rules.as_object().into_iter().flatten() {
+                let targets = values
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                versions.add(pattern, targets);
+            }
+        }
+        let mut folder = vec![types.clone()];
+        folder.extend(fields(&["main", "module", "browser", "react-native"]));
+        folder.extend(versions.paths(types.strip_prefix("./").unwrap_or(&types), false));
+        let exports = match &json["exports"] {
+            Value::Null => None,
+            Value::Object(map) if map.keys().any(|k| k.starts_with('.')) => Some(conditional(map)),
+            other => {
+                let mut indexed = Patterns::default();
+                let mut targets = Vec::new();
+                conditions(other, &mut targets, 0);
+                indexed.add(".", targets);
+                Some(indexed)
+            }
+        };
         Some(Package {
             dir: dir.to_string(),
-            name,
-            json,
+            name: json["name"].as_str().map(str::to_owned),
+            folder,
+            imports: json["imports"].as_object().map(conditional),
+            exports,
+            versions,
+            types,
+            root: fields(&[
+                "types",
+                "typings",
+                "module",
+                "main",
+                "browser",
+                "react-native",
+            ]),
+            main: json["main"].as_str().and_then(|path| join(dir, path)),
         })
     }
 
-    /// The files that the package offers for `subpath`, which is `"."` or starts `"./"`, as
-    /// paths from the root. They may be build output that is not there.
-    pub fn entries(&self, subpath: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        let exports = &self.json["exports"];
-        match exports {
-            Value::Object(map) if map.keys().any(|k| k.starts_with('.')) => {
-                if let Some(value) = map.get(subpath) {
-                    conditions(value, "", &mut found, 0);
-                } else {
-                    for (key, value) in map {
-                        if let Some((before, after)) = key.split_once('*')
-                            && let Some(middle) = subpath
-                                .strip_prefix(before)
-                                .and_then(|r| r.strip_suffix(after))
-                        {
-                            conditions(value, middle, &mut found, 0);
-                        }
-                    }
-                }
-            }
-            _ if subpath == "." => conditions(exports, "", &mut found, 0),
-            _ => {}
-        }
+    /// The files that the package offers for `subpath`, which is "." or starts "./".
+    pub fn entries(&self, subpath: &str) -> PackageEntries {
+        let mut found = self
+            .exports
+            .as_ref()
+            .map(|rules| rules.paths(subpath, true))
+            .unwrap_or_default();
         if subpath == "." {
-            for field in ["types", "typings", "module", "main"] {
-                if let Some(entry) = self.json[field].as_str() {
-                    found.push(entry.to_string());
-                }
-            }
+            found.extend_from_slice(&self.root);
         }
-        found.iter().filter_map(|e| join(&self.dir, e)).collect()
+        let requested = subpath.strip_prefix("./").unwrap_or(&self.types);
+        let versions = self
+            .versions
+            .paths(requested.strip_prefix("./").unwrap_or(requested), false);
+        // Only TypeScript follows typesVersions. Unless exports controls the
+        // runtime path, look for the plain subpath or root entry as well.
+        let also_plain = !versions.is_empty() && self.exports.is_none();
+        found.extend(versions);
+        PackageEntries {
+            paths: found.iter().filter_map(|e| join(&self.dir, e)).collect(),
+            also_plain,
+            main: if subpath == "." {
+                self.main.clone()
+            } else {
+                None
+            },
+        }
     }
 }
 
-/// Every file in an `exports` value, whatever conditions lead to it.
-fn conditions(value: &Value, star: &str, found: &mut Vec<String>, depth: u32) {
+fn conditional(map: &serde_json::Map<String, Value>) -> Patterns {
+    let mut indexed = Patterns::default();
+    for (key, value) in map {
+        let mut targets = Vec::new();
+        conditions(value, &mut targets, 0);
+        indexed.add_conditional(key, targets);
+    }
+    indexed
+}
+
+/// Every file in an `exports` or `imports` value, whatever conditions lead to it.
+fn conditions(value: &Value, found: &mut Vec<String>, depth: u32) {
     match value {
-        Value::String(path) => found.push(path.replace('*', star)),
+        Value::String(path) => found.push(path.clone()),
         Value::Array(list) if depth < 8 => {
             for v in list {
-                conditions(v, star, found, depth + 1);
+                conditions(v, found, depth + 1);
             }
         }
         Value::Object(map) if depth < 8 => {
@@ -267,12 +370,12 @@ fn conditions(value: &Value, star: &str, found: &mut Vec<String>, depth: u32) {
             let first = ["source", "types", "import", "default"];
             for key in first {
                 if let Some(v) = map.get(key) {
-                    conditions(v, star, found, depth + 1);
+                    conditions(v, found, depth + 1);
                 }
             }
             for (key, v) in map {
                 if !first.contains(&key.as_str()) {
-                    conditions(v, star, found, depth + 1);
+                    conditions(v, found, depth + 1);
                 }
             }
         }

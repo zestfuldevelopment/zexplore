@@ -1,0 +1,302 @@
+//! Accepts one structured request before opening the worktree or its index.
+
+use crate::engine::{Engine, stopped_before_answer};
+use crate::request::{Accepted, Refusal, Refused, Request};
+use crate::result::{FailureCode, Gap, QueryResult, Usage};
+use sha2::{Digest, Sha256};
+use std::env;
+use std::fs::{self, DirBuilder};
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use zexplore_index::store::OpenError;
+use zexplore_index::update::{Allowed, UpdateError, Updater};
+use zexplore_index::worktree::{ListError, Scope, Worktree};
+
+pub const MAX_REQUEST_BYTES: usize = 1 << 20;
+const DEFAULT_WALL_MS: u64 = 60_000;
+
+/// The trusted settings for one launch, independent of any request scope.
+pub struct Launch {
+    pub root: PathBuf,
+    pub index_dir: Option<PathBuf>,
+    pub grant: Scope,
+    pub max_results: Option<u64>,
+    pub max_wall_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchError {
+    WorktreeRoot,
+    IndexDirectory,
+    RequestId,
+}
+
+/// One request and one result. The transport supplies start and terminal framing.
+pub fn query(
+    input: &[u8],
+    launch: Launch,
+    start: impl FnOnce(&str, Option<&str>),
+) -> Result<QueryResult, LaunchError> {
+    let request_id = request_id()?;
+    let mut accepted = match accept(input, &launch.grant) {
+        Ok(accepted) => accepted,
+        Err(refused) => {
+            start(&request_id, refused.correlation_id.as_deref());
+            return Ok(QueryResult::refused(request_id, refused));
+        }
+    };
+    let started = Instant::now();
+    let wall_ms = accepted
+        .limits
+        .wall_ms
+        .unwrap_or(u64::MAX)
+        .min(launch.max_wall_ms.unwrap_or(DEFAULT_WALL_MS));
+    if let Some(max) = launch.max_results {
+        accepted.limits.results = Some(accepted.limits.results.unwrap_or(max).min(max));
+    }
+
+    let root = launch
+        .root
+        .canonicalize()
+        .map_err(|_| LaunchError::WorktreeRoot)?;
+    let worktree = Worktree {
+        root,
+        grant: launch.grant,
+        outer_ignore_rules: String::new(),
+    };
+    if !worktree.is_git_root() {
+        return Err(LaunchError::WorktreeRoot);
+    }
+    let index = index_directory(&worktree.root, launch.index_dir)?;
+    start(&request_id, accepted.correlation_id.as_deref());
+    Ok(run(
+        Updater { worktree, index },
+        request_id,
+        accepted,
+        started,
+        wall_ms,
+    ))
+}
+
+fn accept(input: &[u8], grant: &Scope) -> Result<Accepted, Refusal> {
+    let input = (input.len() <= MAX_REQUEST_BYTES)
+        .then(|| std::str::from_utf8(input).ok())
+        .flatten()
+        .ok_or_else(|| Refusal {
+            refused: Refused::Invalid("the request must be UTF-8 and at most 1 MiB".into()),
+            correlation_id: None,
+        })?;
+    Request::parse(input)
+        .and_then(|request| request.accept(grant))
+        .map_err(|mut refusal| {
+            // Parser diagnostics can quote input. Keep the wire code and validated ID.
+            if matches!(refusal.refused, Refused::Invalid(_)) {
+                refusal.refused =
+                    Refused::Invalid("the request does not match the contract".into());
+            }
+            refusal
+        })
+}
+
+fn request_id() -> Result<String, LaunchError> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| LaunchError::RequestId)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let digits = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &digits[..8],
+        &digits[8..12],
+        &digits[12..16],
+        &digits[16..20],
+        &digits[20..]
+    ))
+}
+
+fn run(
+    updater: Updater,
+    request_id: String,
+    mut accepted: Accepted,
+    started: Instant,
+    wall_ms: u64,
+) -> QueryResult {
+    let expired = || elapsed_ms(started) >= wall_ms;
+    let timeout = |request_id, accepted| {
+        stopped_before_answer(
+            request_id,
+            accepted,
+            usage(started),
+            vec![
+                Gap::StaleFiles {
+                    paths: vec![],
+                    list_complete: false,
+                    total: None,
+                },
+                Gap::LimitReached {
+                    limit: "wall_ms".into(),
+                },
+            ],
+        )
+    };
+    if expired() {
+        return timeout(request_id, accepted);
+    }
+    let update = create_private_dir(&updater.index)
+        .map_err(|error| UpdateError::Index(OpenError::Io(error)))
+        .and_then(|()| {
+            updater.update(Allowed {
+                check_until: started.checked_add(Duration::from_millis(wall_ms)),
+                require_git_facts: true,
+                ..Allowed::default()
+            })
+        });
+    let mut read_only = false;
+    match update {
+        Ok(_) | Err(UpdateError::Index(OpenError::Locked)) => {}
+        Err(UpdateError::Index(OpenError::ReadOnly)) => read_only = true,
+        Err(UpdateError::Index(OpenError::Io(error)))
+            if matches!(
+                error.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            read_only = true;
+        }
+        Err(UpdateError::Index(OpenError::Unusable { version })) => {
+            return stopped_before_answer(
+                request_id,
+                accepted,
+                usage(started),
+                vec![Gap::UnusableIndex { version }],
+            );
+        }
+        Err(UpdateError::List(ListError::Stopped)) => return timeout(request_id, accepted),
+        Err(_) => {
+            return QueryResult::failed(
+                request_id,
+                accepted.correlation_id,
+                FailureCode::ReadError,
+                "the worktree could not be indexed".into(),
+                usage(started),
+            );
+        }
+    }
+    if expired() {
+        return timeout(request_id, accepted);
+    }
+
+    let engine = Engine {
+        configuration: updater.configuration(),
+        worktree: updater.worktree,
+        index: updater.index,
+        #[cfg(test)]
+        forces_a_grant_on_a_wider_index: false,
+    };
+    accepted.limits.wall_ms = Some(wall_ms.saturating_sub(elapsed_ms(started)));
+    let mut result = engine.answer(request_id, accepted.clone());
+    if read_only
+        && result.snapshot.is_none()
+        && !result.completeness.as_ref().is_some_and(|coverage| {
+            coverage.reasons.iter().any(|reason| {
+                matches!(reason, Gap::UnusableIndex { .. } | Gap::LimitReached { .. })
+            })
+        })
+    {
+        return stopped_before_answer(
+            result.request_id,
+            accepted,
+            usage(started),
+            vec![Gap::UnusableIndex { version: None }],
+        );
+    }
+    if let Some(failure) = &mut result.failure {
+        failure.text = "the query could not be completed".into();
+    }
+    result.usage.wall_ms = Some(elapsed_ms(started));
+    result
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn usage(started: Instant) -> Usage {
+    Usage {
+        bytes_read: None,
+        wall_ms: Some(elapsed_ms(started)),
+    }
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut dir = DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(path)
+}
+
+fn index_directory(root: &Path, supplied: Option<PathBuf>) -> Result<PathBuf, LaunchError> {
+    let path = match supplied {
+        Some(path) => path,
+        None => {
+            let cache = user_cache().ok_or(LaunchError::IndexDirectory)?;
+            let identity = Sha256::digest(root.as_os_str().as_encoded_bytes());
+            cache
+                .join("zexplore")
+                .join("worktrees")
+                .join(format!("{identity:x}"))
+        }
+    };
+    let path = absolute_directory(&path).map_err(|_| LaunchError::IndexDirectory)?;
+    if path.starts_with(root) {
+        return Err(LaunchError::IndexDirectory);
+    }
+    Ok(path)
+}
+
+/// Resolve existing parents before appending an as-yet missing directory name.
+fn absolute_directory(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut at = absolute.as_path();
+    let mut missing = Vec::new();
+    loop {
+        match at.canonicalize() {
+            Ok(mut resolved) if resolved.is_dir() => {
+                resolved.extend(missing.into_iter().rev());
+                return Ok(resolved);
+            }
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    && matches!(fs::symlink_metadata(at), Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound) =>
+            {
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                    return Err(error);
+                };
+                missing.push(name);
+                at = parent;
+            }
+            Err(error) => return Err(error),
+            _ => return Err(io::Error::from(ErrorKind::NotADirectory)),
+        }
+    }
+}
+
+fn user_cache() -> Option<PathBuf> {
+    let absolute = |key| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if cfg!(windows) {
+        absolute("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        absolute("HOME").map(|home| home.join("Library").join("Caches"))
+    } else {
+        absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+    }
+}

@@ -381,6 +381,24 @@ fn empty(need: Need) -> Answer {
     }
 }
 
+/// The request stopped during preparation, before any current evidence could be read.
+pub(crate) fn stopped_before_answer(
+    request_id: String,
+    accepted: Accepted,
+    usage: Usage,
+    reasons: Vec<Gap>,
+) -> QueryResult {
+    let answer = empty(Need::of(&accepted.query));
+    QueryResult::answered(
+        request_id,
+        accepted.correlation_id,
+        None,
+        answer,
+        reasons,
+        usage,
+    )
+}
+
 /// What is known about the files in the grant that the request leaves out. Because of them a use in
 /// a requested file may have another target than the index says.
 #[derive(Default)]

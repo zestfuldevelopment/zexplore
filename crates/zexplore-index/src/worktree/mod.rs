@@ -261,6 +261,11 @@ pub fn changes(
 }
 
 impl Worktree {
+    /// Whether the launch path is the top of a Git worktree.
+    pub fn is_git_root(&self) -> bool {
+        self.root.join(".git").exists() && (Git { root: &self.root }).is_worktree_root()
+    }
+
     /// Lists the files in `narrowed`, or in the whole grant, and reads every byte of them.
     pub fn list(&self, narrowed: Option<&[String]>) -> Result<Listing, ListError> {
         self.check(narrowed, &mut Known::default())

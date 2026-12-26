@@ -208,6 +208,7 @@ pub(crate) enum Operation {
     References,
     Callers,
     Callees,
+    Path,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,6 +218,7 @@ pub struct Query {
     pub(crate) operation: Operation,
     pub(crate) name: Option<String>,
     pub(crate) subject: Option<String>,
+    pub(crate) destination: Option<String>,
     pub(crate) depth: Option<u32>,
     pub(crate) expected: Answer,
     #[allow(dead_code, reason = "free text")]
@@ -562,6 +564,9 @@ impl Labels {
         // The symbols whose users the answer lists.
         let mut asked: BTreeSet<&str> = BTreeSet::new();
 
+        if q.destination.is_some() != (q.operation == Operation::Path) {
+            return None;
+        }
         let (results, mut blockers) = match (q.operation, &q.name, &q.subject, q.depth) {
             (Operation::Definitions, Some(name), None, None) => {
                 let named = self.symbols.iter();
@@ -591,6 +596,23 @@ impl Labels {
                 };
                 asked.insert(subject);
                 (hits.into_iter().map(hit).collect(), hiding(&asked))
+            }
+            (Operation::Path, None, Some(subject), None) if known(subject) => {
+                let destination = q.destination.as_deref().filter(|id| known(id))?;
+                let steps = self.path_steps(subject, destination);
+                // Only calls expanded before the last step could change the
+                // choice. For an empty answer check the whole reachable set.
+                let limit = if steps.is_empty() {
+                    self.symbols.len()
+                } else {
+                    steps.len()
+                };
+                let expanded = self.distances(subject, limit as u32 - 1, false, false);
+                let blockers = uncertain
+                    .into_iter()
+                    .filter(|e| e.from == *subject || expanded.contains_key(e.from.as_str()))
+                    .collect();
+                (steps, blockers)
             }
             (Operation::Callers | Operation::Callees, None, Some(subject), Some(depth))
                 if known(subject) && depth > 0 =>
@@ -651,6 +673,60 @@ impl Labels {
                 named(&site.text)
             }
         })
+    }
+
+    /// EXP-ACC-007. Walk backwards from the destination to find the
+    /// shortest length. Prefer a certain route at that length, then the
+    /// first symbol in source order at every step. Repeated sites for one
+    /// step use the first citation in source order.
+    fn path_steps(&self, start: &str, end: &str) -> Vec<Hit> {
+        let all = self.distances(end, self.symbols.len() as u32, true, false);
+        let Some(&length) = all.get(start) else {
+            return Vec::new();
+        };
+        let certain = self.distances(end, length, true, true);
+        let only_certain = certain.get(start) == Some(&length);
+        let remaining = if only_certain { certain } else { all };
+        let mut steps = Vec::new();
+        let mut from = start;
+        for depth in 1..=length {
+            let calls = self
+                .edges
+                .iter()
+                .filter(|e| e.kind == EdgeKind::Calls && e.from == from);
+            let choices = calls.flat_map(|e| {
+                e.to.iter()
+                    .chain(e.candidates())
+                    .map(move |id| (e, id.as_str()))
+            });
+            let (edge, to) = choices
+                .filter(|(e, id)| {
+                    let reaches = if depth == length {
+                        *id == end
+                    } else {
+                        remaining.get(id) == Some(&(length - depth))
+                    };
+                    reaches && (!only_certain || e.reaches(id) == Some(Certainty::Certain))
+                })
+                .min_by_key(|(e, id)| {
+                    (
+                        self.position(id),
+                        &e.site.file,
+                        e.site.line,
+                        e.site.column,
+                        e.number(),
+                    )
+                })
+                .expect("a shortest path has a next step");
+            steps.push(Hit {
+                edge: Some(edge.id.clone()),
+                symbol: Some(to.to_owned()),
+                depth: Some(depth),
+                certainty: edge.reaches(to),
+            });
+            from = to;
+        }
+        steps
     }
 
     /// Shortest call distance to each reachable symbol. The start counts only
@@ -747,6 +823,9 @@ impl Labels {
                 &word(&q.expected.completeness),
                 &q.expected.blockers.join(","),
             ]);
+            if let Some(destination) = &q.destination {
+                line(&["destination", destination]);
+            }
             for h in &q.expected.results {
                 let certainty = h.certainty.map_or_else(|| "-".into(), |c| word(&c));
                 line(&[
@@ -817,6 +896,43 @@ fn find_unlabelled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exp_acc_007_diamond_uses_certainty_before_result_order() {
+        let mut labels: Labels = serde_json::from_str(include_str!(
+            "../../../corpus/fixtures/python-similar-names/labels.json"
+        ))
+        .unwrap();
+        labels.queries.retain(|q| q.id == "path-diamond");
+        let q = &labels.queries[0];
+        let mut answer = labels.answer(q).unwrap();
+        assert_eq!(answer, q.expected);
+        // The later route via reload is real, but loses the tie.
+        answer.results[0].edge = Some("e16".into());
+        answer.results[0].symbol = Some("app/loader.py#reload".into());
+        answer.results[1].edge = Some("e14".into());
+        labels.queries[0].expected = answer;
+        let mut errors = Vec::new();
+        labels.check_queries(&mut errors);
+        assert_eq!(errors.len(), 1);
+        // Now make load's second step possible. Even though its first
+        // step sorts first, the all-certain route via reload must win.
+        let e = labels.edges.iter_mut().find(|e| e.id == "e13").unwrap();
+        e.resolution = Resolution::Unresolvable;
+        e.candidates = Some(vec![e.to.take().unwrap()]);
+        e.candidates_complete = Some(true);
+        e.reason = Some(Reason::FunctionValue);
+        e.requires = Requires::Runtime;
+        let expected = &mut labels.queries[0].expected;
+        expected.completeness = Completeness::Partial;
+        expected.blockers.push("e13".into());
+        errors.clear();
+        labels.check_queries(&mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        labels.queries[0].expected.results.pop();
+        labels.check_queries(&mut errors);
+        assert_eq!(errors.len(), 1);
+    }
 
     #[test]
     fn exp_plat_001_positions_count_bytes_and_keep_cr() {
