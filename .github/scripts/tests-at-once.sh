@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Runs the test programs of the root workspace several at a time, then the doc tests
-# (ZEXP-185, EXP-PLAT-001). `cargo test` runs them one after another, and on Windows
-# many of them wait for the disk.
+# (ZEXP-185, EXP-PLAT-001). `cargo test` runs them one after another, which on Windows
+# came close to the time limit of the job.
 #
 # Cargo builds the programs and names them, so none can be left out here. Each one runs
 # in the folder of its package, as under cargo, and its output is printed in one piece.
 # The sandbox tests are not built, as with `--no-default-features` elsewhere.
+#
+# Needs bash 4.3 or later, for `wait -n`.
 #
 #   tests-at-once.sh NUMBER [argument for each test program...]
 set -euo pipefail
@@ -13,6 +15,7 @@ at_once=$1
 shift
 tests=(cargo test --workspace --locked --no-default-features)
 work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 "${tests[@]}" --no-run --message-format=json-render-diagnostics > "$work/built.json"
 # program, folder of its package, source file, the word cargo puts before the file
@@ -54,5 +57,4 @@ done < "$work/programs"
 
 "${tests[@]}" --doc -- "$@" || failed=1
 echo "$count test programs, $at_once at a time"
-rm -rf "$work"
 exit "$failed"

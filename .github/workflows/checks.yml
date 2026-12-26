@@ -248,8 +248,8 @@ jobs:
             # test compares the two lists, so that none is left out of both (ZEXP-110).
             only_offline=(-- --skip engine::tests::members:: --skip engine::tests::passed_on --skip engine::tests::records::)
             echo "Left out here, run without a network above: members, passed_on and records." >> "$GITHUB_STEP_SUMMARY"
-            # Several test programs at a time: most of the time here goes to waiting for the
-            # disk, and one after another they came close to the time limit (ZEXP-185).
+            # Several test programs at a time: one after another they came close to the time
+            # limit of this job (ZEXP-185).
             .github/scripts/tests-at-once.sh 4 "${only_offline[@]:1}"
           else
             cargo test --workspace --locked --no-default-features
