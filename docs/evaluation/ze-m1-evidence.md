@@ -2,6 +2,8 @@
 
 **On tellus, tokio, glm-acp-agent and django the median of `references` alone is over 100 ms** (141, 125, 149 and 160 ms; release build, Linux ARM64, shared machine, one run, preliminary), although all nine whole-list medians, which decide [EXP-PERF-001](#exp-perf-001-speed), are under 100 ms.
 
+**On hosted macOS and Windows runners django's median over the whole list is 296 to 362 ms** (release build, shared virtual machines, three runs each), over the 100 ms that is the target on Linux ARM64. Users will meet that. The macOS runners were overloaded, and the cause is not measured (ZEXP-178).
+
 This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pending** in the [verification matrix](../verification-matrix.md). Nothing here has been reviewed as evidence. The tests' pull requests were reviewed, which is not the same.
 
 [Open points](#said-openly) · [Runs and hosts](#runs-and-hosts) · [Summary](#summary) · [Rows](#rows) · [What still lacks](#rows-that-still-lack-evidence)
@@ -9,7 +11,7 @@ This is a draft for review. It changes no status: all 19 ZE-M1 rows stay **Pendi
 ## Said openly
 
 1. **TypeScript misses its floor for complete answers: 13 of 16, target at least 15.** The floors test passes because it lists the three misses as known failures. A green run is therefore not a met floor. The project owner decides what ZE-M1 does about it (ZEXP-116). PR 136, which would add the missing rule, is a draft and not in the candidate, because a false `complete` came from the rule itself.
-2. **Speed, `references` alone:** over 100 ms on four repositories, as above. tokio's 95th percentile is "none", because three of its answers are wrong.
+2. **Speed, `references` alone:** over 100 ms on four repositories, as above. tokio's 95th percentile is "none", because three of its answers are wrong. On hosted macOS and Windows runners django's whole-list median is also over 100 ms ([figures](#figures-on-the-four-hosted-hosts)).
 3. **At most 20 changed files are named.** A longer list says that it is incomplete and gives no total (EXP-FRESH-004, explore-lead's decision on ZEXP-68, 2026-12-25). Giving the total is ZEXP-175, in ZE-M2.
 4. **The candidate can call its list of stale files complete when it is not.** If a file is found to have changed while a question is answered, it joins the list, but the list stays marked complete although nothing is compared again. A file that the request leaves out, read to see which other names it gives the subject, does not even join it: no `stale_files` is reported for it. The answer stays partial either way, through `stale_files` or through another reason such as `unresolved_sites`, so no answer reads `complete` because of this. EXP-FRESH-004 is **not met at the candidate** in this case (explore-lead on ZEXP-141, 2026-12-26). The repair is ZEXP-177, and the row takes its evidence for this case from that commit.
 5. **The candidate can answer `complete` and be wrong.** These forms are known, have open tickets and were left for after ZE-M1 by explore-lead's decisions. The list is what was found on the board tonight, not a proof that there are no others:
@@ -81,7 +83,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | **not met at the candidate** in one case; repair in ZEXP-177 |
 | [FRESH-005](#exp-fresh-005-snapshot-digest) | review only |
 | [EVD-001](#exp-evd-001-citations) | review only |
-| [PERF-001](#exp-perf-001-speed) | synthetic-set tests, published run, other hosts, harness in the repository |
+| [PERF-001](#exp-perf-001-speed) | the published run on a quiet machine |
 | [PERF-002](#exp-perf-002-reuse) | the parser configuration |
 | [PRIV-001](#exp-priv-001-offline-and-nothing-executed) | review only |
 | [DET-001](#exp-det-001-stable-order) | review only |
@@ -396,14 +398,14 @@ def row($lang; $what; $s):
 ### EXP-PERF-001: speed
 
 - **Method** ([matrix](../verification-matrix.md#ze-m1)): run the pinned suite on the [performance reference](../verification-matrix.md#performance-reference) after warm-up and publish sample count, median, p95 and groups apart from indexing; synthetic sets for the grouping and position rules.
-- **Component:** query engine; the list is built by the corpus tool (`corpus/repos/verify`).
-- **Revision:** `0b501e3`; tests marked † at `c73a65a`.
+- **Component:** query engine; the list is built by the corpus tool (`corpus/repos/verify`), and timed and grouped by `corpus/perf/run`.
+- **Revision:** `0b501e3`; tests marked † at `c73a65a`; tests marked § arrived with PR 155 and were run at `d936b89`, which changes no engine source. The hosted figures are of the engine at `0b501e3`.
 - **Fixture:** the nine repositories pinned in the [corpus](corpus.md), all public.
 - **Expected:** a median below 100 ms for each repository over the whole list, and the synthetic sets as written.
-- **Observed:** preliminary only: all nine whole-list medians are below 100 ms (the highest is django, 56 ms). `references` alone is above on four. The table's tests check the list, not speed.
+- **Observed:** preliminary only: all nine whole-list medians are below 100 ms (the highest is django, 56 ms). `references` alone is above on four. On the hosted runners all medians over the whole list are under 100 ms on both Linux hosts, and django's is over on macOS and Windows. The table's tests check the list and the way the figures are computed, not speed.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** the published figures and the synthetic-set tests; see below.
+- **Not shown:** the published figures; see below.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -414,6 +416,12 @@ def row($lang; $what; $s):
 | [`exp_perf_001_a_path_prefers_a_file_that_defines_the_name_once`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L547)<br>`verify/src/perf.rs` | list rule | ok | ok | ok | ok |
 | [`exp_perf_001_prose_is_not_a_definition`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/src/perf.rs#L627)<br>`verify/src/perf.rs` | list rule | ok | ok | ok | ok |
 | [`exp_perf_001_a_corpus_too_small_for_the_rule_gives_no_list`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/corpus/repos/verify/tests/corpus.rs#L211)<br>`verify/tests/corpus.rs` | list rule | ok | ok | ok | ok |
+| [`exp_perf_001_losing_an_answer_never_lowers_the_median`](https://github.com/zestfuldevelopment/zexplore/blob/d936b89eaeea8e3eea7407aed650fc783dd80fde/corpus/perf/run/tests/figures.rs#L44) §<br>`run/tests/figures.rs` | synthetic set: turning timed answers into failed ones, or into ones that skipped a large file, never lowers the median | ok | ok | ok | ok |
+| [`exp_perf_001_fifty_answers_need_26_timed_for_a_median_and_48_for_a_95th`](https://github.com/zestfuldevelopment/zexplore/blob/d936b89eaeea8e3eea7407aed650fc783dd80fde/corpus/perf/run/tests/figures.rs#L34) §<br>`run/tests/figures.rs` | with 50 answers: "none" at 25 timed and a number at 26; 95th percentile "none" at 47 and a number at 48 | ok | ok | ok | ok |
+| [`exp_perf_001_a_wrong_answer_that_is_also_partial_is_wrong`](https://github.com/zestfuldevelopment/zexplore/blob/d936b89eaeea8e3eea7407aed650fc783dd80fde/corpus/perf/run/tests/groups.rs#L63) §<br>`run/tests/groups.rs` | counted as wrong | ok | ok | ok | ok |
+| [`exp_perf_001_a_second_run_that_loses_something_is_wrong`](https://github.com/zestfuldevelopment/zexplore/blob/d936b89eaeea8e3eea7407aed650fc783dd80fde/corpus/perf/run/tests/groups.rs#L112) §<br>`run/tests/groups.rs` | a second run with more parse failures, fewer results or more unresolved places counts as wrong | ok | ok | ok | ok |
+
+The other 21 tests of `corpus/perf/run` (list, grouping and report rules) are `ok` on the four hosts in the same run, [checks 51867447616](https://github.com/zestfuldevelopment/zexplore/actions/runs/51867447616).
 
 #### Preliminary figures on the candidate
 
@@ -456,14 +464,49 @@ Answers by reason (one answer can have several), and the totals that the referen
   - 1 is `&'static str`, which the scan read as `static str`: `cargo-codesign-rs-q37`.
   - 14 are a `type X` inside an import: `glm-acp-agent-q20`, `glm-acp-agent-q21`, `glm-acp-agent-q53`, `glm-acp-agent-q74`, `vercel-error-q17`, `vercel-error-q40`, `vercel-error-q49`, `vue-core-q12`, `vue-core-q13`, `vue-core-q24`, `vue-core-q34`, `vue-core-q39`, `vue-core-q58`, `vue-core-q63`.
 
+#### Figures on the four hosted hosts
+
+Accepted by explore-lead on 2026-12-26 (ZEXP-68) as the figures **beside** the reference host. **They are no pass or fail for EXP-PERF-001 and rank no host.** [Run 51868735024](https://github.com/zestfuldevelopment/zexplore/actions/runs/51868735024): engine `0b501e3`, **release build**, the same frozen list, three runs on each host. GitHub keeps the uploads until 26 March 2027.
+
+Median over the whole list, milliseconds, lowest to highest of the three runs:
+
+| Repository | Samples | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | ---: | --- | --- | --- | --- |
+| cargo-codesign-rs | 54 | 3.3–4.0 | 1.7 | 6.2–9.1 | 5.6–6.7 |
+| chibi-yomi | 60 | 4.7–5.6 | 2.1 | 10.6–15.4 | 6.5–7.6 |
+| django | 60 | 87.7–92.8 | 56.3–59.7 | **304.6–361.8** | **295.7–335.7** |
+| glm-acp-agent | 56 | 3.3–4.1 | 1.9–2.1 | 8.0–12.6 | 6.4–8.1 |
+| s7commplus | 60 | 6.4–7.6 | 3.5–3.6 | 23.8–26.8 | 13.6–16.2 |
+| tellus | 60 | 7.2–8.1 | 4.0–4.3 | 29.4–35.3 | 17.0–20.1 |
+| tokio | 55 | 13.4–16.1 | 8.1–8.9 | 43.9–68.6 | 40.0–45.7 |
+| vercel-error | 57 | 2.4–3.1 | 1.6–1.7 | 6.6–19.3 | 5.9–6.9 |
+| vue-core | 53 | 11.8–12.9 | 6.7 | 39.2–44.7 | 31.6–36.1 |
+
+95th percentile, the same way:
+
+| Repository | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- |
+| cargo-codesign-rs | 65.4–71.8 | 43.3–52.0 | 54.1–76.7 | 80.1–101.7 |
+| chibi-yomi | 64.7–69.3 | 43.1–54.1 | 65.2–94.5 | 88.4–110.4 |
+| django | 852.4–916.9 | 741.3–896.6 | 1392.2–1687.4 | 1569.5–1945.7 |
+| glm-acp-agent | 277.4–289.5 | 257.6–323.9 | 311.6–462.5 | 483.5–633.7 |
+| s7commplus | 289.4–312.9 | 267.5–339.5 | 533.0–540.3 | 499.4–660.9 |
+| tellus | 343.0–378.8 | 336.6–411.6 | 567.9–766.3 | 567.6–757.2 |
+| tokio | none | none | none | none |
+| vercel-error | 69.0–72.6 | 43.2–54.7 | 63.5–112.8 | 95.9–117.7 |
+| vue-core | 695.0–744.6 | 653.0–752.6 | 932.2–1406.2 | 1176.6–1472.6 |
+
+- **`references` alone** has a median over 100 ms in all three runs for glm-acp-agent, s7commplus, tellus and tokio on all four hosts, for django on both Linux hosts and for vue-core on macOS and Windows, while the whole list is under.
+- **Answers:** compared with the release answers of the reference host (preliminary). Seven of the twelve jobs equal them in all 675 answers apart from the time and the request label. The other five, two on macOS and three on Windows, differ in one, `django-q33`, only in its completeness, with the same sites: **it is cut short there**, at its own limit of 5 s, and says so.
+- **tokio** has no 95th percentile anywhere: the same three of its answers are wrong in all twelve jobs.
+- **What limits these figures:** shared virtual machines; one runner label gave different CPUs; the macOS runners had a load average of 20 to 33 on 3 CPUs, so their figures are probably high.
+- **django on macOS and Windows:** the cause is not measured. Every check of the files reads every file there ([architecture](../architecture.md)). How much of the time that is, is ZEXP-178 (ZE-M2).
+
 #### Still open
 
 | What | Who delivers |
 | --- | --- |
 | The published run, on a quiet machine | explore-harness |
-| The same list on Linux x86-64, macOS and Windows | explore-harness (proposal asked for on ZEXP-68; nothing started) |
-| The method's synthetic sets: failures never lower the median; 25 of 50 misses and 26 gives a number; 47 gives no 95th percentile and 48 does; wrong and partial counts as wrong; more parse failures count as wrong. **No report code in the repository computes these, so no test does** | not assigned; proposed explore-harness |
-| The harness and its grouping script are outside the repository, so the figures cannot be reproduced from it | explore-harness |
 | What the [list's rules](../../corpus/perf/README.md) also ask to be shown: folder and whole-repository `references`, absent names, complete `references` answers, result counts, each left-out line | explore-harness, with the published run |
 
 ### EXP-PERF-002: reuse
@@ -669,9 +712,7 @@ No row has reviewed evidence, and none is recorded in the matrix. Every row need
 | ACC-005 | decide TypeScript 13 of 16 against 15: accept and record it, or add the rule and freeze again. Until then the gate cannot be called met | the project owner |
 | FRESH-002, PERF-002 | after the freeze, a second build of the candidate with only the parser version patched, showing the other digest and the files parsed again | explore-index |
 | FRESH-004 | the repair of the list after a change during a query, merged, with its tests cited here (ZEXP-177) | explore-index |
-| PERF-001 | report code with the synthetic-set tests | explore-harness (proposed) |
-| PERF-001 | the published run on a quiet machine, with the harness in the repository and everything the list's rules ask | explore-harness |
-| PERF-001 | figures for the other three hosts | explore-harness |
+| PERF-001 | the published run on a quiet machine, with everything the list's rules ask | explore-harness |
 | RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
 
 The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-005, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
