@@ -1625,7 +1625,7 @@ impl World<'_> {
                             false => self.type_member(base, name, want, trail),
                         };
                         if let Found::Items(items) = found {
-                            return Answer::To(items, Syntactic);
+                            return self.on_class_chain(base, items, is_static, call, trail);
                         }
                     }
                     None => external |= base == Found::External,
@@ -1772,6 +1772,9 @@ impl World<'_> {
                                     );
                                 match call && !holds && self.replaced(item, name, trail) {
                                     true => Answer::Among(Reason::FunctionValue, vec![one]),
+                                    false if !in_type => {
+                                        self.on_class_chain(item, found, true, call, trail)
+                                    }
                                     false => Answer::To(vec![one], evidence),
                                 }
                             }
@@ -1795,6 +1798,28 @@ impl World<'_> {
                 }
             }
         }
+    }
+
+    /// The written member remains a possible target when the chain can supply an unknown one.
+    fn on_class_chain(
+        &self,
+        class: Item,
+        items: Vec<Item>,
+        statics: bool,
+        call: bool,
+        trail: &mut Trail,
+    ) -> Answer {
+        if let [item] = items[..]
+            && self.unread_on_class_chain(class, item, statics, trail)
+        {
+            return if !call || self.is_direct_call(item) {
+                Answer::Dispatch(item, Vec::new(), Inferred)
+            } else {
+                // `emit_call` records the read and leaves the call of its value open.
+                Answer::To(items, Inferred)
+            };
+        }
+        Answer::To(items, Syntactic)
     }
 
     fn may_be_a_module(&self, items: &[Item]) -> bool {
@@ -1873,6 +1898,15 @@ impl World<'_> {
         }
     }
 
+    fn is_direct_call(&self, item: Item) -> bool {
+        use SymbolKind::*;
+        !self.is_property(item)
+            && matches!(
+                self.kind_of(item),
+                Some(Function | Method | Class | Struct | EnumMember | Macro)
+            )
+    }
+
     /// The edges of a call. A target that only holds a function is named, and the function that
     /// runs is not known.
     fn emit_call(
@@ -1882,7 +1916,6 @@ impl World<'_> {
         answer: Answer,
         out: &mut Vec<Edge>,
     ) {
-        use SymbolKind::*;
         if let Answer::Each(answers) = answer {
             for answer in answers {
                 self.emit_call(name, from, answer, out);
@@ -1892,11 +1925,7 @@ impl World<'_> {
         if let Answer::To(items, evidence) = &answer
             && let [item] = items[..]
             && item != Item::Open
-            && (self.is_property(item)
-                || !matches!(
-                    self.kind_of(item),
-                    Some(Function | Method | Class | Struct | EnumMember | Macro)
-                ))
+            && !self.is_direct_call(item)
         {
             let answer = Answer::To(items.clone(), *evidence);
             self.emit(EdgeKind::References, name, from, answer, out);
