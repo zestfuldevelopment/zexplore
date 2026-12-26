@@ -5,6 +5,7 @@ use super::*;
 use crate::engine::tests::scratch;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zexplore_index::store::{OpenError, Writer};
 
 /// What the hook does with the update's check.
 type Check = Option<Checked>;
@@ -136,6 +137,12 @@ impl Project {
     fn checked_again(&self, request: &Value) -> Value {
         self.ask(request, |check| *check = None).0
     }
+
+    /// The same question once more, without the hand-over, gets the same answer, with the same
+    /// snapshot and the same `uncommitted_changes`.
+    fn is_the_same_without(&self, answer: &Value) {
+        assert_eq!(*answer, self.checked_again(&uses(None)));
+    }
 }
 
 fn question(operation: &str, scope: Option<&[&str]>) -> Value {
@@ -208,6 +215,7 @@ fn exp_fresh_004_an_update_that_read_a_file_hands_nothing_over() {
     assert!(!handed);
     assert!(names_late(&answer), "{answer}");
     assert_eq!(answer["snapshot"]["uncommitted_changes"], true);
+    project.is_the_same_without(&answer);
     // The next question finds nothing changed. One of the two after it may still write the record
     // of the edited file, once its time has settled.
     std::thread::sleep(Duration::from_millis(2100));
@@ -225,7 +233,15 @@ fn exp_fresh_005_an_update_that_wrote_new_git_facts_hands_nothing_over() {
     assert!(!handed);
     let head = project.git(&["rev-parse", "HEAD"]);
     assert!(says(&answer, &head), "{answer}");
+    project.is_the_same_without(&answer);
     assert!(project.ask(&uses(None), |_| ()).1);
+    // And after `git add` of a file that the index already has in its new form.
+    project.append("src/loader.rs", "// staged\n");
+    project.ask(&uses(None), |_| ());
+    project.git(&["add", "--all", "."]);
+    let answer = project.ask(&uses(None), |_| ()).0;
+    assert_eq!(answer["snapshot"]["uncommitted_changes"], true);
+    project.is_the_same_without(&answer);
 }
 
 #[test]
@@ -237,6 +253,18 @@ fn exp_fresh_004_a_cited_file_that_changes_after_the_update_is_not_cited() {
     assert!(handed);
     assert_eq!(places(&answer), USES[..2], "{answer}");
     assert!(says(&answer, "stale_files"), "{answer}");
+    // Without the hand-over the file is in the list of changed ones.
+    let project = Project::new("cited-off");
+    let answer = project.ask(&uses(None), |check| {
+        *check = None;
+        project.append("src/loader.rs", "// later\n");
+    });
+    assert_eq!(places(&answer.0), USES[..2]);
+    assert!(
+        says(&answer.0, "\"paths\":[\"src/loader.rs\"]"),
+        "{}",
+        answer.0
+    );
 }
 
 #[test]
@@ -250,6 +278,13 @@ fn exp_fresh_004_a_new_file_after_the_update_shows_in_the_next_answer() {
     // The answer speaks of the update's check.
     assert_eq!(answer, before);
     assert_ne!(project.ask(&uses(None), |_| ()).0, before);
+    // Without the hand-over the new file is named as not looked at.
+    let project = Project::new("new-file-off");
+    let answer = project.ask(&uses(None), |check| {
+        *check = None;
+        project.write("src/late.rs", NEW_CALLER);
+    });
+    assert!(says(&answer.0, "src/late.rs"), "{}", answer.0);
 }
 
 #[test]
@@ -259,6 +294,13 @@ fn exp_fresh_005_a_commit_after_the_update_shows_in_the_next_answer() {
     let (answer, handed) = project.ask(&uses(None), |_| project.commit());
     assert!(handed);
     assert!(says(&answer, &head), "{answer}");
+    // Without the hand-over it is the new commit.
+    let answer = project.ask(&uses(None), |check| {
+        *check = None;
+        project.commit();
+    });
+    let new = project.git(&["rev-parse", "HEAD"]);
+    assert!(says(&answer.0, &new), "{}", answer.0);
 }
 
 #[test]
@@ -288,6 +330,7 @@ fn exp_fresh_004_a_generation_published_after_the_update_is_compared_again() {
     assert!(handed);
     assert!(!says(&answer, "stale_files"), "{answer}");
     assert!(names_late(&answer), "{answer}");
+    project.is_the_same_without(&answer);
 }
 
 #[test]
@@ -324,4 +367,99 @@ fn exp_iso_001_a_narrowed_grant_gets_nothing_from_outside_it() {
     assert!(handed);
     assert_eq!(answer, before);
     assert!(!says(&answer, "late"), "{answer}");
+    let without = project.ask_with_grant(&request, grant(), |check| *check = None);
+    assert_eq!(without.0, before);
+}
+
+#[test]
+fn exp_fresh_004_the_first_build_and_a_locked_index_are_checked_again() {
+    let project = Project::new("first-and-locked");
+    let index = project.0.join("index-true");
+    fs::remove_dir_all(&index).unwrap();
+    let (answer, handed) = project.ask(&uses(None), |_| ());
+    assert!(!handed);
+    project.is_the_same_without(&answer);
+    // Another process is writing the index.
+    let worktree = Worktree {
+        root: project.root().canonicalize().unwrap(),
+        grant: Scope::whole(),
+        outer_ignore_rules: String::new(),
+    };
+    let updater = Updater {
+        worktree,
+        index: index.clone(),
+    };
+    let mut writer = Writer::open(&index, &updater.configuration()).unwrap();
+    let snapshot = writer.view().unwrap().unwrap().snapshot.clone();
+    // Asked while the other one is in the middle of publishing, which it then gives up.
+    let given_up = writer.publish(&snapshot, None, |_| {
+        let (answer, handed) = project.ask(&uses(None), |_| ());
+        assert!(!handed);
+        assert_eq!(places(&answer), USES, "{answer}");
+        assert_eq!(answer, project.checked_again(&uses(None)));
+        Err(OpenError::Locked)
+    });
+    assert!(given_up.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_plat_006_a_read_only_index_is_checked_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new("read-only");
+    let index = project.0.join("index-true");
+    let mode = |mode: u32, of_files: u32| {
+        for entry in fs::read_dir(&index).unwrap() {
+            let path = entry.unwrap().path();
+            fs::set_permissions(path, fs::Permissions::from_mode(of_files)).unwrap();
+        }
+        fs::set_permissions(&index, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500, 0o400);
+    let (answer, handed) = project.ask(&uses(None), |_| ());
+    let without = project.checked_again(&uses(None));
+    mode(0o700, 0o600);
+    assert!(!handed);
+    assert_eq!(places(&answer), USES, "{answer}");
+    assert_eq!(answer, without);
+}
+
+#[test]
+fn exp_fresh_004_a_git_failure_is_answered_as_before() {
+    let project = Project::new("git-fails");
+    project.write(".git/index", "not a Git index\n");
+    let (answer, handed) = project.ask(&uses(None), |_| ());
+    assert!(!handed);
+    assert_eq!(answer["status"], "failed", "{answer}");
+    project.is_the_same_without(&answer);
+}
+
+#[test]
+fn exp_fresh_005_a_sparse_checkout_is_answered_as_without_the_hand_over() {
+    // A file that the checkout leaves out, then written by hand and removed again. Git marks it
+    // differently while it is there, with the same index file.
+    let project = Project::new("sparse");
+    project.git(&[
+        "sparse-checkout",
+        "set",
+        "--no-cone",
+        "/*",
+        "!/src/source.rs",
+    ]);
+    let skipped = project.root().join("src/source.rs");
+    assert!(!skipped.exists());
+    for present in [true, false] {
+        match present {
+            true => project.write("src/source.rs", "// by hand\n"),
+            false => fs::remove_file(&skipped).unwrap(),
+        }
+        // One question takes the change in, and the next is handed the check.
+        for _ in 0..2 {
+            let answer = project.ask(&uses(None), |_| ()).0;
+            project.is_the_same_without(&answer);
+        }
+    }
+    let (answer, handed) = project.ask(&uses(None), |_| ());
+    assert!(handed);
+    assert_eq!(answer["snapshot"]["uncommitted_changes"], false, "{answer}");
 }
