@@ -94,11 +94,12 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     for (id, case) in &cases {
         assert_eq!(case["rules_version"], 1);
         assert_eq!(case["text"], "written_places_only");
-        for key in ["uses", "first"] {
+        for key in ["uses", "first", "other_places"] {
             if let Some(places) = case[key].as_array() {
                 let name = if case["depth"] == 2 { "load" } else { "parse" };
                 for place in places {
-                    assert_eq!(word(files, case, place), name, "{id}");
+                    let spelling = place[3].as_str().unwrap_or(name);
+                    assert_eq!(word(files, case, place), spelling, "{id}");
                 }
             }
         }
@@ -121,6 +122,8 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
             match id.as_str() {
                 "alias" => assert_eq!(found, ["read", "get"]),
                 "mentions" => assert_eq!(found, ["parse", "parse", "parse"]),
+                "py-import-as" | "default-import" => assert_eq!(found, ["read"]),
+                "py-patch" | "py-all" => assert_eq!(found, ["parse"]),
                 _ => panic!("unexpected mentions in {id}"),
             }
         }
@@ -141,9 +144,15 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     assert_eq!(cases["runtime-name"]["accounted_for"], true);
     assert_eq!(cases["image"]["accounted_for"], true);
     assert_eq!(cases["image"]["not_covered"], 1);
-    assert_eq!(cases["shell"]["not_covered"], 0);
     assert_eq!(cases["shell"]["unsearched"], 1);
     assert_eq!(cases["shell"]["accounted_for"], false);
+    assert_eq!(cases["shell-absent"]["accounted_for"], true);
+    assert_eq!(cases["shell-absent"]["status"], "partial");
+    assert_eq!(cases["shell-escape"]["accounted_for"], false);
+    assert_eq!(cases["shell-escape"]["undecoded"], 1);
+    for id in ["shell", "shell-absent", "shell-escape"] {
+        assert_eq!(cases[id]["not_covered"], 0);
+    }
     assert_eq!(cases["unreadable"]["unsearched"], 1);
     assert_eq!(cases["bad-toml"]["undecoded"], 1);
     assert_eq!(cases["changed"]["changed"], 1);
@@ -151,6 +160,33 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     assert_eq!(cases["mentions-cut"]["lower_bound"], true);
     assert_eq!(cases["unmeasured"]["status"], "partial");
     assert_eq!(cases["unmeasured"]["accounted_for"], false);
+}
+
+#[test]
+fn exp_cov_004_another_parse_is_neither_a_use_nor_a_gap() {
+    let labels: Value = serde_json::from_slice(LABELS).unwrap();
+    let cases = cases(&labels);
+    for id in [
+        "same-name",
+        "py-same-name",
+        "shadowed",
+        "py-shadowed",
+        "object-key",
+        "known-receiver",
+    ] {
+        let case = &cases[id];
+        assert_eq!(case["accounted_for"], true);
+        assert!(!list(&case["other_places"]).is_empty());
+        if let Some(target) = case["path"].as_str() {
+            assert!(list(&case["files"]).iter().any(|f| f == target));
+            for place in list(&case["other_places"]) {
+                assert_ne!(place[0], target);
+            }
+        }
+        for caller in list(&case["callers"]) {
+            assert!(!list(&case["exclude_callers"]).contains(caller));
+        }
+    }
 }
 
 #[test]

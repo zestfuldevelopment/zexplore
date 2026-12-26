@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "requirement": "EXP-COV-004",
-  "derivation": "Read the sources and checked the TypeScript calls with TypeScript 5.9.3 and Node. Only load calls parse, and only load_all calls parse_all in the pair. A computed property can run parse without writing its name. A shell script can call it without a supported parser. Neither permits an exhaustive claim about users.",
+  "derivation": "Read the sources and checked the examples with TypeScript 5.9.3, Node, Python and sh. Only load calls parse, and only load_all calls parse_all in the pair. A computed property can run parse without writing its name. A shell script can call it without a supported parser. Neither permits an exhaustive claim about users.",
   "files": {
     "parser": {"path": "src/parser.ts", "lines": [
       "export function parse(text: string) { return text.trim(); }",
@@ -85,6 +85,84 @@
       "import { Base } from './base';",
       "export class Child extends Base { parse(s: string) { return s.trim(); } }"
     ]},
+    "other-parser": {"path": "src/second.ts", "lines": [
+      "export function parse(s: string) { return s.toUpperCase(); }",
+      "export function second(s: string) { return parse(s); }"
+    ]},
+    "shadow": {"path": "src/shadow.ts", "lines": [
+      "import { parse } from './parser';",
+      "export function local(parse: () => string) { return parse(); }",
+      "export function direct(s: string) { return parse(s); }"
+    ]},
+    "key": {"path": "src/key.ts", "lines": [
+      "export const settings = { parse: 1 };"
+    ]},
+    "member": {"path": "src/member.ts", "lines": [
+      "export class Reader { parse() { return 42; } }",
+      "export function useReader(r: Reader) { return r.parse(); }"
+    ]},
+    "quiet": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "echo parse_all"
+    ]},
+    "escaped": {"path": "src/launch.sh", "lines": [
+      "#!/bin/sh",
+      "name=$(printf 'pa\\162se')",
+      "node -e 'require(\"./parser\")[process.argv[1]](\"x\")' \"$name\""
+    ]},
+    "star": {"path": "src/public.ts", "lines": ["export * from './parser';"]},
+    "star-client": {"path": "src/star.ts", "lines": [
+      "import { parse } from './public';",
+      "export function through(s: string) { return parse(s); }"
+    ]},
+    "default": {"path": "src/main.ts", "lines": ["export { parse as default } from './parser';"]},
+    "default-client": {"path": "src/default-client.ts", "lines": [
+      "import read from './main';",
+      "export function fromDefault(s: string) { return read(s); }",
+      "// read"
+    ]},
+    "m": {"path": "src/m.py", "lines": [
+      "def parse(text): return text",
+      "def parse_all(text): return [text]"
+    ]},
+    "py-client": {"path": "src/client.py", "lines": [
+      "from m import parse, parse_all",
+      "def load(s): return parse(s)",
+      "def load_all(s): return parse_all(s)"
+    ]},
+    "py-alias": {"path": "src/alias.py", "lines": [
+      "import m as api",
+      "from m import parse as read",
+      "def qualified(s): return api.parse(s)",
+      "def renamed(s): return read(s)",
+      "# read"
+    ]},
+    "py-shadow": {"path": "src/local.py", "lines": [
+      "from m import parse",
+      "def local(parse): return parse()",
+      "def direct(s): return parse(s)"
+    ]},
+    "py-second": {"path": "src/second.py", "lines": [
+      "def parse(s): return s.upper()",
+      "def second(s): return parse(s)"
+    ]},
+    "py-public": {"path": "src/public.py", "lines": [
+      "from m import parse, parse_all",
+      "__all__ = ['parse']"
+    ]},
+    "py-star": {"path": "src/star.py", "lines": [
+      "from public import *",
+      "def through(s): return parse(s)"
+    ]},
+    "py-patch": {"path": "src/change.py", "lines": [
+      "from unittest.mock import patch",
+      "replacement = patch('m.parse')"
+    ]},
+    "py-decorator": {"path": "src/decorate.py", "lines": [
+      "from m import parse",
+      "@parse",
+      "def decorated(): return 1"
+    ]},
     "py": {"path": "src/helper.py", "lines": ["def helper(): return 42"]}
   },
   "defaults": {
@@ -96,6 +174,38 @@
   },
   "cases": [
     {"id": "pair", "uses": [["client", 1, 10], ["client", 2, 42]]},
+    {"id": "same-name", "path": "parser", "add": ["other-parser"], "exclude_callers": ["load_all", "second"],
+     "other_places": [["other-parser", 1, 17], ["other-parser", 2, 44]]},
+    {"id": "shadowed", "add": ["shadow"], "callers": ["load", "direct"], "exclude_callers": ["load_all", "local"],
+     "uses": [["shadow", 1, 10], ["shadow", 3, 44]], "other_places": [["shadow", 2, 23], ["shadow", 2, 53]]},
+    {"id": "object-key", "add": ["key"], "other_places": [["key", 1, 27]]},
+    {"id": "known-receiver", "path": "parser", "add": ["member"], "exclude_callers": ["load_all", "useReader"],
+     "other_places": [["member", 1, 23], ["member", 2, 49]]},
+    {"id": "star-export", "add": ["star", "star-client"], "callers": ["load", "through"],
+     "uses": [["star-client", 1, 10], ["star-client", 2, 45]]},
+    {"id": "default-import", "add": ["default", "default-client"], "callers": ["load", "fromDefault"],
+     "uses": [["default", 1, 10], ["default-client", 1, 8, "read"], ["default-client", 2, 49, "read"]],
+     "mentions": [["default-client", 3, 4, "comment", false]]},
+    {"id": "shell-absent", "add": ["quiet"], "unsearched": 0, "undecoded": 0, "not_covered": 0,
+     "status": "partial", "reason": "unsupported_files", "same_digest_as": "shell"},
+    {"id": "shell-escape", "add": ["escaped"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
+     "accounted_for": false, "lower_bound": true},
+    {"id": "py-pair", "languages": ["python"], "files": ["m", "py-client"], "uses": [["py-client", 1, 15], ["py-client", 2, 21]]},
+    {"id": "py-same-name", "languages": ["python"], "files": ["m", "py-client", "py-second"], "path": "m",
+     "exclude_callers": ["load_all", "second"], "other_places": [["py-second", 1, 5], ["py-second", 2, 23]]},
+    {"id": "py-shadowed", "languages": ["python"], "files": ["m", "py-client", "py-shadow"],
+     "callers": ["load", "direct"], "exclude_callers": ["load_all", "local"],
+     "uses": [["py-shadow", 1, 15], ["py-shadow", 3, 23]], "other_places": [["py-shadow", 2, 11], ["py-shadow", 2, 26]]},
+    {"id": "py-import-as", "languages": ["python"], "files": ["m", "py-client", "py-alias"],
+     "callers": ["load", "qualified", "renamed"], "uses": [["py-alias", 2, 15], ["py-alias", 3, 30], ["py-alias", 4, 24, "read"]],
+     "mentions": [["py-alias", 5, 3, "comment", false]]},
+    {"id": "py-all", "languages": ["python"], "files": ["m", "py-client", "py-public", "py-star"],
+     "callers": ["load", "through"], "uses": [["py-public", 1, 15], ["py-star", 2, 24]],
+     "mentions": [["py-public", 2, 13, "string", true]]},
+    {"id": "py-patch", "languages": ["python"], "files": ["m", "py-client", "py-patch"],
+     "mentions": [["py-patch", 2, 24, "string", true]], "status": "partial"},
+    {"id": "py-decorator", "languages": ["python"], "files": ["m", "py-client", "py-decorator"],
+     "callers": ["load", "src/decorate.py#"], "uses": [["py-decorator", 1, 15], ["py-decorator", 2, 2]]},
     {"id": "reordered", "files": ["client", "parser"], "same_digest_as": "pair"},
     {"id": "added", "add": ["extra"], "different_digest_from": "pair"},
     {"id": "out-of-scope", "add": ["outside"], "scope": "src", "same_digest_as": "pair", "hide": ["outside"]},
