@@ -3,6 +3,7 @@
 //! answer of the same question when the engine checks the files itself.
 use super::*;
 use crate::engine::tests::scratch;
+use crate::request::{Query, Request};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::store::{OpenError, Writer};
@@ -32,9 +33,13 @@ impl Drop for Project {
 
 impl Project {
     fn new(name: &str) -> Project {
+        Project::within(scratch::dir(), name)
+    }
+
+    fn within(parent: PathBuf, name: &str) -> Project {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (process, number) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = scratch::dir().join(format!("zx-handover-{process}-{number}-{name}"));
+        let dir = parent.join(format!("zx-handover-{process}-{number}-{name}"));
         let project = Project(dir);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../corpus/fixtures/rust-similar-names/files");
@@ -63,6 +68,19 @@ impl Project {
 
     fn root(&self) -> PathBuf {
         self.0.join("files")
+    }
+
+    /// What the command makes of this project under the whole grant.
+    fn updater(&self) -> Updater {
+        let worktree = Worktree {
+            root: self.root().canonicalize().unwrap(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        };
+        Updater {
+            worktree,
+            index: self.0.join("index-true"),
+        }
     }
 
     fn write(&self, path: &str, text: impl AsRef<[u8]>) {
@@ -96,9 +114,21 @@ impl Project {
     }
 
     /// The result without what differs between any two requests, and whether the update's check
-    /// was there to hand over. `between` runs after the update. Here no time passes from the
+    /// was there to hand over. `answered` has what `between` says. `between` runs after the update. Here no time passes from the
     /// update's check to the query, however slow the machine is, unless `between` says so.
     fn ask_with_grant(
+        &self,
+        request: &Value,
+        grant: Scope,
+        between: impl FnOnce(&mut Check),
+    ) -> (Value, bool) {
+        let (mut result, handed) = self.answered(request, grant, between);
+        result.as_object_mut().unwrap().remove("request_id");
+        result.as_object_mut().unwrap().remove("usage");
+        (result, handed)
+    }
+
+    fn answered(
         &self,
         request: &Value,
         grant: Scope,
@@ -123,10 +153,7 @@ impl Project {
         };
         let input = request.to_string();
         let result = query_with(input.as_bytes(), launch, until, |_| (), hook).unwrap();
-        let mut result = serde_json::to_value(result).unwrap();
-        result.as_object_mut().unwrap().remove("request_id");
-        result.as_object_mut().unwrap().remove("usage");
-        (result, handed)
+        (serde_json::to_value(result).unwrap(), handed)
     }
 
     fn ask(&self, request: &Value, between: impl FnOnce(&mut Check)) -> (Value, bool) {
@@ -380,15 +407,7 @@ fn exp_fresh_004_the_first_build_and_a_locked_index_are_checked_again() {
     assert!(!handed);
     project.is_the_same_without(&answer);
     // Another process is writing the index.
-    let worktree = Worktree {
-        root: project.root().canonicalize().unwrap(),
-        grant: Scope::whole(),
-        outer_ignore_rules: String::new(),
-    };
-    let updater = Updater {
-        worktree,
-        index: index.clone(),
-    };
+    let updater = project.updater();
     let mut writer = Writer::open(&index, &updater.configuration()).unwrap();
     let snapshot = writer.view().unwrap().unwrap().snapshot.clone();
     // Asked while the other one is in the middle of publishing, which it then gives up.
@@ -462,4 +481,117 @@ fn exp_fresh_005_a_sparse_checkout_is_answered_as_without_the_hand_over() {
     let (answer, handed) = project.ask(&uses(None), |_| ());
     assert!(handed);
     assert_eq!(answer["snapshot"]["uncommitted_changes"], false, "{answer}");
+}
+
+/// No request reaches callees yet, so a question is turned into one here. It checks the files in the
+/// passes that callers uses: the one over the whole grant takes the update's check, and the one over
+/// a narrowed scope does not.
+#[test]
+fn exp_fresh_004_a_callees_question_takes_the_check_for_the_whole_grant_only() {
+    let project = Project::new("callees");
+    let ask = |scope: Option<&str>, hand_over: bool, between: &dyn Fn()| {
+        let until = Instant::now() + Duration::from_secs(60);
+        let budget = Budget::new(Some(until), None, None);
+        let updater = project.updater();
+        let allowed = Allowed {
+            require_git_facts: true,
+            ..Allowed::default()
+        };
+        let mut check = updater.update_for_query(allowed, &budget).unwrap().1;
+        check.as_mut().expect("nothing was written").at = until;
+        let engine = Engine {
+            configuration: updater.configuration(),
+            worktree: updater.worktree,
+            index: updater.index,
+            forces_a_grant_on_a_wider_index: false,
+            only_definition: None,
+        };
+        let mut request = json!({"version": 1, "operation": "references",
+            "target": {"name": "load", "path": "src/loader.rs"}});
+        if let Some(scope) = scope {
+            request["scope"] = json!([scope]);
+        }
+        let request = Request::parse(&request.to_string()).unwrap();
+        let mut accepted = request.accept(&Scope::whole()).unwrap();
+        let Query::References { name, path } = accepted.query else {
+            unreachable!()
+        };
+        let depth = 1.try_into().unwrap();
+        accepted.query = Query::Callees { name, path, depth };
+        between();
+        let check = check.filter(|_| hand_over);
+        let started = Instant::now();
+        let result = engine.answer_after_update("r".into(), accepted, started, &budget, check);
+        let mut result = serde_json::to_value(result).unwrap();
+        result.as_object_mut().unwrap().remove("usage");
+        result
+    };
+    let none = || ();
+    for scope in [None, Some("src")] {
+        let before = ask(scope, true, &none);
+        assert!(says(&before, "src/config.rs"), "{before}");
+        assert_eq!(before, ask(scope, false, &none));
+    }
+    // A file that appears after the update's check, in the scope or outside it.
+    let late = |path: &'static str| {
+        let project = &project;
+        move || project.write(path, NEW_CALLER)
+    };
+    let remove = |path: &str| fs::remove_file(project.root().join(path)).unwrap();
+    for (scope, path, seen) in [
+        (None, "src/late.rs", false),
+        (Some("src"), "late.rs", false),
+        (Some("src"), "src/late.rs", true),
+    ] {
+        let before = ask(scope, true, &none);
+        let handed = ask(scope, true, &late(path));
+        remove(path);
+        assert_eq!(handed != before, seen, "{scope:?} {path}: {handed}");
+        let checked = ask(scope, false, &late(path));
+        remove(path);
+        assert_ne!(checked, before, "{scope:?} {path}");
+    }
+}
+
+/// A folder where every pass reads every file: not ext4, or not Linux.
+fn untrusted() -> PathBuf {
+    let memory = Path::new("/dev/shm");
+    if cfg!(target_os = "linux") && memory.is_dir() {
+        memory.into()
+    } else {
+        scratch::dir()
+    }
+}
+
+#[test]
+fn exp_evd_001_a_byte_limit_counts_the_one_pass_and_still_stops_the_update() {
+    let project = Project::within(untrusted(), "limits");
+    let ask = |limit: Option<u64>, hand_over: bool| {
+        let mut request = uses(None);
+        if let Some(limit) = limit {
+            request["limits"] = json!({"bytes_read": limit});
+        }
+        let mut reached_the_query = false;
+        let (result, _) = project.answered(&request, Scope::whole(), |check| {
+            reached_the_query = true;
+            if !hand_over {
+                *check = None;
+            }
+        });
+        let read = result["usage"]["bytes_read"].as_u64().unwrap();
+        (result, read, reached_the_query)
+    };
+    let (_, one, _) = ask(None, true);
+    let (_, two, _) = ask(None, false);
+    assert!(one < two, "every pass reads every file: {one} and {two}");
+    // What the one pass needs was too little for two.
+    let (answer, _, _) = ask(Some(one), true);
+    assert_eq!(places(&answer), USES, "{answer}");
+    assert!(!says(&answer, "limit_reached"), "{answer}");
+    let (answer, _, _) = ask(Some(one), false);
+    assert!(says(&answer, "limit_reached"), "{answer}");
+    // Too little for the update itself: it stops there, and no query follows it.
+    let (answer, _, reached_the_query) = ask(Some(10), true);
+    assert!(!reached_the_query);
+    assert!(says(&answer, "limit_reached"), "{answer}");
 }
