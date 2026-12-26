@@ -112,6 +112,65 @@ fn exp_cov_003_an_export_of_the_module_itself_hides_what_a_star_brings() {
     assert!(is_open(MODULE, &changed, "parseConfig", "config.ts"));
 }
 
+/// ZEXP-116, EXP-COV-002/003. a.load and c.load share a spelling. With per-file
+/// TypeScript emit, go("load") (or go("default")) can call c.load through the star
+/// after the type export disappears. The computed key cannot prove a single caller.
+#[test]
+fn exp_cov_003_erased_export_behind_a_named_import_keeps_the_star_open() {
+    let mut missed = Vec::new();
+    for erased in ["export type { load }", "export { type load }"] {
+        let mid = format!("{erased} from './a';\nexport * from './c';\n");
+        let listed = "import { load } from './zmid'; export { load };";
+        for (form, pass) in [
+            ("minimal", listed),
+            ("listed", listed),
+            ("from", "export { load } from './zmid';"),
+            (
+                "alias",
+                "import { load as x } from './zmid'; export { x as load };",
+            ),
+            (
+                "default",
+                "import { load } from './zmid'; export default load;",
+            ),
+            (
+                "chain",
+                "import { read } from './relay'; export { read as load };",
+            ),
+        ] {
+            let mut files = vec![
+                ("a.ts", "export function load() {}"),
+                ("c.ts", "export function load() {}"),
+                ("zmid.ts", mid.as_str()),
+                (
+                    "use.ts",
+                    "import * as all from './m';\nexport function go(k: string) { all[k](); }",
+                ),
+            ];
+            let with_star = format!("{pass}\nexport * from './b';");
+            if form == "minimal" {
+                files.push(("m.ts", pass));
+            } else {
+                files.push(("b.ts", "export function load() {}"));
+                files.push(("m.ts", &with_star));
+            }
+            if form == "chain" {
+                files.push((
+                    "relay.ts",
+                    "import { load } from './zmid'; export { load as read };",
+                ));
+            }
+            let result = resolved("erased", &files).ask(in_file("load", "c.ts"));
+            let sites = unresolved(&result).0;
+            if result.status != Status::Partial || !sites.iter().any(|s| s.starts_with("use.ts:2:"))
+            {
+                missed.push((erased, form, result.status, sites));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
 #[test]
 fn exp_cov_003_a_module_that_may_hold_more_than_it_shows_stays_open() {
     let config = |more: &str| format!("{CONFIG}{more}");
