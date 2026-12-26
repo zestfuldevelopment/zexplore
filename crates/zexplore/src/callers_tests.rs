@@ -756,3 +756,33 @@ fn exp_iso_001_a_caller_beyond_the_grant_does_not_count() {
         assert!(gaps(&result).is_empty());
     }
 }
+
+/// EXP-ISO-001. A path from h to parse through a withheld g is not
+/// a path in the grant. The visible import alone cannot prove the path.
+#[test]
+fn exp_iso_001_withheld_intermediate_caller_is_indistinguishable_from_missing() {
+    let files = [
+        ("a.py", "def parse(): pass\nfrom b import g\ndef h(): g()\n"),
+        ("b.py", "from a import parse\ndef g(): parse()\n"),
+    ];
+    let mut previous = None;
+    for count in [1, 2] {
+        let p = records::resolved_in_grant(
+            "intermediate-grant",
+            &files[..count],
+            Scope::paths(&["a.py"]).unwrap(),
+        );
+        let result = ask(&p, references("parse"), 2);
+        assert!(hits(&result).is_empty());
+        assert_eq!(result.status, Status::Complete, "{:?}", gaps(&result));
+        assert!(gaps(&result).is_empty());
+        check_empty(&result);
+        let text = serde_json::to_string(&result).unwrap();
+        assert!(!text.contains("b.py"));
+        let answer = (result.answer, result.completeness);
+        if let Some(before) = previous {
+            assert_eq!(answer, before);
+        }
+        previous = Some(answer);
+    }
+}
