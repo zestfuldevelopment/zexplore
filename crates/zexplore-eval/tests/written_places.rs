@@ -335,6 +335,15 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
         r"\\(?:[a-zA-Z]\{[^}\r\n]+\}|[xuU][0-9a-fA-F]+|[0-9]+|[a-zA-Z])?|%[0-9a-fA-F]{2}|&#(?:[0-9]+|[xX][0-9a-fA-F]+);",
     )
     .unwrap();
+    let strip = |s: &str| {
+        let base = s.replace("\\\r\n", "").replace("\\\n", "");
+        let kept = base.replace(['"', '\''], "");
+        let dropped = base
+            .replace("$'", "")
+            .replace("$\"", "")
+            .replace(['"', '\''], "");
+        [kept, dropped]
+    };
     // The tab has a literal boundary too. These checks exercise the
     // third pass independently, even when an earlier pass also matches.
     assert!(could_spell(r"parse\tx", "parse", &escapes));
@@ -350,6 +359,12 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
     assert!(could_spell(r"x\n{parse}", "parse", &escapes));
     assert!(!could_spell(r"pa\u{rse}", "parse", &escapes));
     assert!(!could_spell("pa%72ses", "parse", &escapes));
+    let escaped_kept_dollar = strip(r#""pa\x72se$"x"#);
+    assert!(could_spell(&escaped_kept_dollar[0], "parse", &escapes));
+    assert!(!could_spell(&escaped_kept_dollar[1], "parse", &escapes));
+    let escaped_dropped_dollar = strip(r"pa$'\x72'se");
+    assert!(!could_spell(&escaped_dropped_dollar[0], "parse", &escapes));
+    assert!(could_spell(&escaped_dropped_dollar[1], "parse", &escapes));
     for id in [
         "sed",
         "percent-prefix",
@@ -364,6 +379,7 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
         "braced-unicode",
         "dollar-quoted",
         "dollar-empty-quotes",
+        "dollar-end-quote",
     ] {
         let case = &cases[&format!("shell-{id}")];
         assert_eq!(case["add"], json!([id]));
@@ -381,14 +397,14 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
             s.split(|c: char| c != '_' && !c.is_ascii_alphanumeric())
                 .any(|word| word == name)
         };
-        let joined = source
-            .replace("\\\r\n", "")
-            .replace("\\\n", "")
-            .replace("$'", "")
-            .replace("$\"", "")
-            .replace(['"', '\''], "");
-        let seen = literal(&source) || literal(&joined.replace('\\', ""));
-        let possible = could_spell(&joined, name, &escapes);
+        let variants = strip(&source);
+        let seen = literal(&source)
+            || variants
+                .iter()
+                .any(|joined| literal(&joined.replace('\\', "")));
+        let possible = variants
+            .iter()
+            .any(|joined| could_spell(joined, name, &escapes));
         assert_eq!(
             case["unsearched"].as_u64().unwrap_or(0),
             u64::from(seen),
