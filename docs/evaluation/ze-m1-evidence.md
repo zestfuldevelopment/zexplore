@@ -81,7 +81,7 @@ The candidate's first `checks` run was cancelled in GitHub's queue before any jo
 | [ACC-006](#exp-acc-006-evidence-class-and-producer) | review only |
 | [FRESH-002](#exp-fresh-002-revision-and-configuration) | the parser configuration |
 | [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | **not met at the candidate** in one case; repair in ZEXP-177 |
-| [FRESH-005](#exp-fresh-005-snapshot-digest) | review only |
+| [FRESH-005](#exp-fresh-005-snapshot-digest) | review; one test fails by chance (ZEXP-179) |
 | [EVD-001](#exp-evd-001-citations) | review only |
 | [PERF-001](#exp-perf-001-speed) | the published run on a quiet machine |
 | [PERF-002](#exp-perf-002-reuse) | the parser configuration |
@@ -357,6 +357,7 @@ def row($lang; $what; $s):
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
 - **Not shown:** nothing the method asks for in ZE-M1. The `status` comparison is ZE-M2. The link test returns early where a link cannot be made; the hosted hosts all report that they can.
+- **A failed run:** `exp_fresh_005_tree_ids_are_not_compared_for_a_narrowed_scope` **failed on macOS** in the first attempt of [checks 51868953864](https://github.com/zestfuldevelopment/zexplore/actions/runs/51868953864), on `a7c58f6`. The test commits the same files in two folders and expects equal snapshots, and the two commit IDs differed because a second passed between them: only the base revision was not the same. A sleep between the two commits reproduces the failure, and one fixed date for both removes it. It is a fault of the test, not of the engine, and **the candidate has the same test**, so its `ok` below holds only for runs in which both commits fell in one second. The repair is ZEXP-179.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -372,7 +373,7 @@ def row($lang; $what; $s):
 | [`exp_fresh_005_a_change_of_mode_alone_moves_the_tree_and_not_the_digest`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore-index/tests/worktree.rs#L372)<br>`zexplore-index/tests/worktree.rs` | mode-only commit: other tree ID, same digest | ok | ok | ok | ok |
 | [`exp_fresh_005_under_a_limited_grant_withheld_edits_and_commits_change_no_answer`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L66)<br>`zexplore/tests/identity.rs` | answers: identical, without base, revision, tree ID or object format | ok | ok | ok | ok |
 | [`exp_fresh_005_under_a_full_grant_the_base_is_given_and_a_commit_changes_it`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L117)<br>`zexplore/tests/identity.rs` | answers: all three, and they follow the commit | ok | ok | ok | ok |
-| [`exp_fresh_005_tree_ids_are_not_compared_for_a_narrowed_scope`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L160)<br>`zexplore/tests/identity.rs` | a reader written in the test refuses the comparison. ZE-M1 has no operation that compares (explore-lead: a rule for readers) | ok | ok | ok | ok |
+| [`exp_fresh_005_tree_ids_are_not_compared_for_a_narrowed_scope`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/tests/identity.rs#L160)<br>`zexplore/tests/identity.rs` | a reader written in the test refuses the comparison. ZE-M1 has no operation that compares (explore-lead: a rule for readers). Fails by chance, see above | ok | ok | ok | ok |
 
 ### EXP-EVD-001: citations
 
@@ -712,9 +713,10 @@ No row has reviewed evidence, and none is recorded in the matrix. Every row need
 | ACC-005 | decide TypeScript 13 of 16 against 15: accept and record it, or add the rule and freeze again. Until then the gate cannot be called met | the project owner |
 | FRESH-002, PERF-002 | after the freeze, a second build of the candidate with only the parser version patched, showing the other digest and the files parsed again | explore-index |
 | FRESH-004 | the repair of the list after a change during a query, merged, with its tests cited here (ZEXP-177) | explore-index |
+| FRESH-005 | the repair of the test that fails by chance, merged (ZEXP-179) | explore-index |
 | PERF-001 | the published run on a quiet machine, with everything the list's rules ask | explore-harness |
 | RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
 
-The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-005, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
+The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
 
 **Hosts.** The gate "all of the above pass on the four hosts" rests on the hosted runs above. Where a table says "not built", that host has no evidence for that clause.
