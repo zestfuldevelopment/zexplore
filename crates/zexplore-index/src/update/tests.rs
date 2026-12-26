@@ -1303,3 +1303,55 @@ fn exp_perf_001_a_place_under_a_shared_key_is_not_taken_for_another_name() {
     }
     assert!(shared > 500, "only {shared} names share a key");
 }
+
+/// Edits one file of `functions` functions beside `others` files. The update takes out that file's
+/// rows of written places and puts as many in; returns how many.
+fn written_by_an_edit(functions: usize, others: usize) -> i64 {
+    let source = |name: &str, functions: usize| {
+        let function = |i| format!("def {name}_{i}(value):\n    return value\n\n");
+        (0..functions).map(function).collect::<String>()
+    };
+    let edited = source("edited", functions);
+    let dir = Dir::new(&[("edited.py", &edited)]);
+    for i in 0..others {
+        dir.write(&format!("other_{i}.py"), &source(&format!("other{i}"), 20));
+    }
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let [path] = &databases(&updater.index)[..] else {
+        panic!("not one index");
+    };
+    let db = rusqlite::Connection::open(path).unwrap();
+    // The rows of a file are found by the file, without a walk over those of the others.
+    let delete = "EXPLAIN QUERY PLAN DELETE FROM written WHERE file = 1";
+    let plan: String = db.query_row(delete, [], |r| r.get(3)).unwrap();
+    assert!(plan.contains("written_file"), "{plan}");
+    let own = "SELECT count(*) FROM written JOIN file ON file.id = written.file
+        WHERE path = 'edited.py'";
+    let own: i64 = db.query_row(own, [], |r| r.get(0)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE changed(added INTEGER);
+         CREATE TRIGGER added AFTER INSERT ON written BEGIN INSERT INTO changed VALUES (1); END;
+         CREATE TRIGGER taken AFTER DELETE ON written BEGIN INSERT INTO changed VALUES (0); END;",
+    )
+    .unwrap();
+    dir.write("edited.py", &format!("{edited}# again\n"));
+    assert_eq!(updater.update(ANY).unwrap().files_parsed, 1);
+    let count = "SELECT count(*) - sum(added), sum(added) FROM changed";
+    let changed: (i64, i64) = db
+        .query_row(count, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(changed, (own, own), "taken out and put in");
+    own
+}
+
+#[test]
+fn exp_perf_001_an_edit_writes_the_rows_of_the_edited_file_only() {
+    // A file writes its functions' names, `def`, `value` and `return`. Tests key a name by one
+    // byte, so there are a little fewer rows than names.
+    let few = written_by_an_edit(10, 1);
+    assert_eq!(written_by_an_edit(10, 80), few);
+    assert!((10..=13).contains(&few), "{few}");
+    let many = written_by_an_edit(100, 1);
+    assert!((80..=103).contains(&many), "{many}");
+}
