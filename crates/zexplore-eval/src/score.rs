@@ -362,6 +362,7 @@ impl Fixture {
             operation: question.operation,
             name,
             subject,
+            destination: None,
             depth: None,
             expected: crate::labels::Answer {
                 completeness: Completeness::Partial,

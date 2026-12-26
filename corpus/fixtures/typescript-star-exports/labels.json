@@ -398,6 +398,14 @@
         {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "possible"},
         {"symbol": "src/legacy.ts#parseLegacy", "depth": 1, "certainty": "possible"}
       ]}
+    },
+    {
+      "id": "path-shortest", "operation": "path",
+      "subject": "src/loader.ts#migrate", "destination": "src/legacy.ts#parseConfig",
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"edge": "e8", "symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The direct call through old wins over the earlier call via parseLegacy, which takes two steps."
     }
   ]
 }

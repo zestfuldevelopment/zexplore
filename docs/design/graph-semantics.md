@@ -347,6 +347,16 @@ The evidence class of a path is its weakest edge, in the order of the table.
 - A result is `certain` when some path within the depth uses only edges whose `to` is the next symbol. It is `possible` when every path needs a candidate.
 - Paths ignore calling context. If two functions pass different values to one helper, both are possible callers of either value.
 
+**Path** (EXP-ACC-007) follows calls from one symbol to another. Each step cites the call site, names the next symbol and records whether that step is certain or possible. Passing a function as a value adds no call.
+
+- Choose the fewest calls. A possible direct call beats two certain calls.
+- At equal length prefer a route with only certain steps. Break remaining ties by comparing the sequence of symbols in result order, then the sequence of call sites in source order.
+- When both endpoints name the same symbol, look for the shortest cycle. Direct recursion takes one step. Without a cycle the result is empty.
+
+A found path can be `complete` only if the usual coverage rules hold and no open call could yield a shorter path or win a tie. Check outgoing calls up to and including the expansion that reaches the destination. A step through an unresolved call keeps the answer `partial`. An implementation in a complete dispatch list can give a possible step even in a complete answer.
+
+For an empty result check every reachable body. Absence is verified only if the search is complete and no open call could bridge the gap. Otherwise it is unknown. An open call in an unreachable body cannot change the answer.
+
 **Order.** Definitions and references sort by path bytes, line and column. Callers and callees sort by depth first. This is the comparison order for labels (EXP-DET-001). A ranker may present results differently.
 
 ## Completeness
@@ -613,6 +623,8 @@ All source is synthetic. The labels come from reading it, and no indexer or lang
 
 Each of the first three of the first table also holds a comment, a string and a hidden local that contain the name, an alias, a function passed as a value, a diamond, a cycle, an unused function whose empty answer is verified, and an absent name.
 
+In `typescript-paths` (EXP-ACC-007), `parseLine` certainly calls `parse`. The function `choose` calls `parseLine` and then calls a function held in `read`. The second call can reach `parse` directly. The call through `eval` in `evaluate` has no named target.
+
 ### What a parser cannot resolve
 
 | Fixture | Site | Why | `requires` |
@@ -622,6 +634,8 @@ Each of the first three of the first table also holds a comment, a string and a 
 | Rust | `MemorySource.read()` in `read_memory` | The method depends on the receiver's type. | `types` |
 | Rust | `parse_config_fast`, and the call in the macro body | The function exists only after expansion. | `expansion` |
 | Rust | The call inside `format!` in `describe` | Macro arguments are tokens until expanded. | `expansion` |
+| TypeScript | `read()` in `choose` | An argument selects either `parse` or `parseLine`. | `runtime` |
+| TypeScript | `eval(expression)` in `evaluate` | The expression can call either parser. | `runtime` |
 | TypeScript | `handlers[name](text)` in `runNamed` | The key is an argument. | `runtime` |
 | TypeScript | `plugin.parseConfig(text)` in `runPlugin` | The receiver is `any`. | `runtime` |
 | TypeScript | `source.read()` in `readAny`, `new MemorySource().read()` in `readMemory` | The method depends on the receiver's type. | `types` |

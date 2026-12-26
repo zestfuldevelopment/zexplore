@@ -126,9 +126,10 @@
         "required": ["id", "operation", "expected"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
-          "operation": { "enum": ["definitions", "references", "callers", "callees"] },
+          "operation": { "enum": ["definitions", "references", "callers", "callees", "path"] },
           "name": { "type": "string", "minLength": 1, "description": "For definitions: a simple name." },
           "subject": { "$ref": "#/$defs/symbol_id" },
+          "destination": { "$ref": "#/$defs/symbol_id", "description": "For path, the symbol at the end of the shortest call path." },
           "depth": { "type": "integer", "minimum": 1 },
           "expected": {
             "type": "object",
@@ -151,6 +152,7 @@
                     {
                       "type": "object", "additionalProperties": false, "required": ["symbol", "depth", "certainty"],
                       "properties": {
+                        "edge": { "type": "string", "pattern": "^e[0-9]+$", "description": "For path only, the edge supporting this step and its certainty." },
                         "symbol": { "$ref": "#/$defs/symbol_id" },
                         "depth": { "type": "integer", "minimum": 1 },
                         "certainty": { "enum": ["certain", "possible"] }
@@ -166,6 +168,10 @@
         },
         "allOf": [
           { "if": { "properties": { "operation": { "const": "definitions" } } }, "then": { "required": ["name"], "properties": { "subject": false, "depth": false } }, "else": { "required": ["subject"], "properties": { "name": false } } },
+          { "if": { "properties": { "operation": { "const": "path" } } },
+            "then": { "required": ["destination"], "properties": { "expected": { "properties": { "results": { "items": { "required": ["edge", "symbol", "depth", "certainty"] } } } } } },
+            "else": { "properties": { "destination": false, "expected": { "properties": { "results": { "items": { "not": { "required": ["edge", "symbol"] } } } } } } }
+          },
           { "if": { "properties": { "operation": { "enum": ["callers", "callees"] } } }, "then": { "required": ["depth"] }, "else": { "properties": { "depth": false } } }
         ]
       }
