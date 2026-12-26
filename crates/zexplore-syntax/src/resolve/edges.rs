@@ -67,18 +67,6 @@ impl Used {
     }
 }
 
-/// Takes back what a guess about modules, or a limit of the lookup, leaves uncertain.
-fn doubt(trail: &Trail, edges: &mut Vec<Edge>) {
-    if trail.is_limited() {
-        return leave_open(edges);
-    }
-    for edge in edges {
-        if edge.class == Syntactic && trail.guessed && edge.outcome != Outcome::External {
-            edge.class = Inferred;
-        }
-    }
-}
-
 /// What a limit cut off may be what the name means, so all that was found is a candidate. The
 /// index takes one such edge of each kind at one place.
 fn leave_open(edges: &mut Vec<Edge>) {
@@ -156,6 +144,49 @@ impl World<'_> {
         }
     }
 
+    /// Keep a tentative link, but leave a second edge open to all the candidates.
+    /// For a namespace passed whole the candidates must be modules themselves.
+    fn doubt(&self, trail: &Trail, edges: &mut Vec<Edge>) {
+        if trail.is_limited() {
+            return leave_open(edges);
+        }
+        let mut open = Vec::new();
+        for edge in edges.iter_mut() {
+            if edge.class == Syntactic && trail.guessed && edge.outcome != Outcome::External {
+                edge.class = Inferred;
+            }
+            if trail.alternatives.is_empty() {
+                continue;
+            }
+            let mut candidates = match &edge.outcome {
+                Outcome::Exact { to } | Outcome::Dispatch { to, .. } => vec![to.clone()],
+                Outcome::External => Vec::new(),
+                Outcome::Unresolved { .. } => continue,
+            };
+            if let Some(to) = candidates.first().cloned() {
+                for &(first, other) in &trail.alternatives {
+                    if self.target(first).as_ref() == Some(&to)
+                        && let Some(target) = self.target(other)
+                    {
+                        candidates.push(target);
+                    }
+                }
+            }
+            candidates.sort();
+            candidates.dedup();
+            open.push(Edge {
+                outcome: Outcome::Unresolved {
+                    reason: Reason::Ambiguous,
+                    candidates,
+                    complete: false,
+                },
+                class: EvidenceClass::Unresolved,
+                ..edge.clone()
+            });
+        }
+        edges.extend(open);
+    }
+
     pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
         let first = out.len();
@@ -175,7 +206,7 @@ impl World<'_> {
                 let answer = Answer::Unresolved(Reason::NotFound);
                 self.emit(kind, &site.name, from, answer, &mut edges);
             }
-            doubt(trail, &mut edges);
+            self.doubt(trail, &mut edges);
             let keys = self.keys.take();
             // A site with no edge still depends on what was looked up.
             self.record(site.name.at, &keys);
@@ -267,7 +298,10 @@ impl World<'_> {
                 // A module outside the repository has no symbol of ours to call.
                 let outside = match &site.qualifier {
                     Qualifier::Imported(module) => {
-                        matches!(self.typescript_module(file, module), Module::External)
+                        matches!(
+                            self.typescript_module(file, module, trail),
+                            Module::External
+                        )
                     }
                     _ => false,
                 };
@@ -588,7 +622,7 @@ impl World<'_> {
                 }
             }
             Qualifier::Imported(module) | Qualifier::ImportedType(module) => {
-                match self.typescript_module(file, module) {
+                match self.typescript_module(file, module, trail) {
                     Module::External => Answer::External,
                     Module::Missing => Answer::Unresolved(Reason::NotFound),
                     Module::Found { item, guessed } => {
@@ -1911,10 +1945,11 @@ impl World<'_> {
     /// pass on, so that what uses this one whole is known to reach that one (ZEXP-107).
     fn star_edge(&self, file: usize, import: &Import, out: &mut Vec<Edge>) {
         let language = self.files[file].facts.language;
+        let trail = &mut Trail::of_an_edge();
         let found = match language {
             Language::Python => self.python_module(file, &import.module),
             Language::TypeScript if import.re_export => {
-                self.typescript_module(file, &import.module)
+                self.typescript_module(file, &import.module, trail)
             }
             // A Rust module is no value, so none is passed on.
             _ => return,
@@ -1932,6 +1967,8 @@ impl World<'_> {
             at: import.at,
         };
         self.emit(kind, &name, None, Answer::To(vec![item], Syntactic), out);
+        trail.guessed |= !trail.alternatives.is_empty();
+        self.doubt(trail, out);
     }
 
     fn emit(
@@ -2127,7 +2164,7 @@ impl World<'_> {
                 self.emit(kind, token, from, answer, out);
             }
         }
-        doubt(trail, out);
+        self.doubt(trail, out);
         let Some(local) = &import.local_name else {
             return;
         };
@@ -2160,6 +2197,7 @@ impl World<'_> {
                 Language::Python => "__name__",
                 _ => "",
             };
+            let trail = &mut Trail::of_an_edge();
             let module = match facts.language {
                 _ if path.text == own => {
                     let item = Item::File(file);
@@ -2168,13 +2206,17 @@ impl World<'_> {
                     continue;
                 }
                 Language::Python => self.python_module(file, &path.text),
-                _ => self.typescript_module(file, &path.text),
+                _ => self.typescript_module(file, &path.text, trail),
             };
             let keys = self.keys.take();
             self.record(path.at, &keys);
             if let super::modules::Module::Found { item, .. } = module {
                 let answer = Answer::To(vec![item], Syntactic);
-                self.emit(EdgeKind::Imports, path, None, answer, out);
+                let mut edges = Vec::new();
+                self.emit(EdgeKind::Imports, path, None, answer, &mut edges);
+                trail.guessed |= !trail.alternatives.is_empty();
+                self.doubt(trail, &mut edges);
+                out.extend(edges);
             }
         }
     }
@@ -2237,7 +2279,7 @@ impl World<'_> {
             for answer in answers {
                 self.emit(kind, local, None, answer, &mut edges);
             }
-            doubt(trail, &mut edges);
+            self.doubt(trail, &mut edges);
             for edge in &mut edges {
                 let other = export.exported.text != local.text;
                 if other && export.exported.text != "default" {
@@ -2318,7 +2360,7 @@ impl World<'_> {
                     answer,
                     &mut edges,
                 );
-                doubt(trail, &mut edges);
+                self.doubt(trail, &mut edges);
             }
             let keys = self.keys.take();
             self.record(method.name.at, &keys);

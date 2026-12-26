@@ -124,6 +124,8 @@ pub(super) struct Trail {
     /// A module name was followed by a convention that no configuration states, or the `*`
     /// that brought it in may bring in another from outside.
     pub guessed: bool,
+    /// The tentative target of an import and what may stand there instead.
+    pub alternatives: BTreeSet<(Item, Item)>,
     /// What modules in a cycle offered when this lookup first went through them. Going through
     /// them again on every other way round could take for ever. Where a limit cut something off,
     /// also how many steps in that was: with fewer steps behind it, a lookup gets further.
@@ -211,6 +213,7 @@ impl Trail {
             budget: BUDGET,
             limited: false,
             guessed: false,
+            alternatives: BTreeSet::new(),
             seen: HashMap::new(),
         }
     }
@@ -1102,7 +1105,7 @@ impl World<'_> {
                 };
                 self.python_module(file, name)
             }
-            Language::TypeScript => self.typescript_module(file, &import.module),
+            Language::TypeScript => self.typescript_module(file, &import.module, trail),
         };
         match (module, member) {
             (Module::External, _) => Found::External,
@@ -1194,14 +1197,48 @@ impl World<'_> {
                 Item::File(f) => self.files[f].facts.language,
                 _ => Language::Python,
             };
+            // Do the same lookup on the alternatives, including their re-exports.
+            let other: Vec<_> = trail
+                .alternatives
+                .iter()
+                .filter_map(|&(first, other)| {
+                    (first == container && other != first).then_some(other)
+                })
+                .collect();
             let found = self.module_member(container, name, trail);
+            if let Found::Items(items) = &found {
+                for alternate in other {
+                    if let Found::Items(more) = self.module_member(alternate, name, trail) {
+                        for &item in items {
+                            trail.alternatives.extend(more.iter().map(|&m| (item, m)));
+                        }
+                    }
+                }
+            }
             return self.offers(container, found, want, language, trail);
         };
         let facts = self.files[f].facts;
         let definition = &facts.definitions[d];
         let found = match definition.kind {
             SymbolKind::Module => {
+                // Do the same lookup on the alternatives, including their re-exports.
+                let other: Vec<_> = trail
+                    .alternatives
+                    .iter()
+                    .filter_map(|&(first, other)| {
+                        (first == container && other != first).then_some(other)
+                    })
+                    .collect();
                 let found = self.module_member(container, name, trail);
+                if let Found::Items(items) = &found {
+                    for alternate in other {
+                        if let Found::Items(more) = self.module_member(alternate, name, trail) {
+                            for &item in items {
+                                trail.alternatives.extend(more.iter().map(|&m| (item, m)));
+                            }
+                        }
+                    }
+                }
                 return self.offers(container, found, want, facts.language, trail);
             }
             SymbolKind::Enum if !definition.merged.is_empty() => {
@@ -1302,9 +1339,10 @@ impl World<'_> {
     /// What a module offers as `name`.
     fn module_member(&self, module: Item, name: &str, trail: &mut Trail) -> Found {
         let key = (module, name.to_string());
-        if let Some((found, keys, guessed)) = self.memo.borrow().get(&key) {
+        if let Some((found, keys, guessed, choices)) = self.memo.borrow().get(&key) {
             self.keys.borrow_mut().extend(keys.iter().cloned());
             trail.guessed |= guessed;
+            trail.alternatives.extend(choices);
             return found.clone();
         }
         let steps = trail.stack.len();
@@ -1320,6 +1358,7 @@ impl World<'_> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
+        let choices = std::mem::take(&mut trail.alternatives);
         let limited = std::mem::take(&mut trail.limited);
         trail.cut = false;
         let found = self.offered(module, name, trail);
@@ -1329,11 +1368,17 @@ impl World<'_> {
             let cut_at = trail.limited.then_some(steps);
             trail.seen.insert(key, (found.clone(), cut_at));
         } else {
-            let entry = (found.clone(), keys, trail.guessed);
+            let entry = (
+                found.clone(),
+                keys,
+                trail.guessed,
+                trail.alternatives.clone(),
+            );
             self.memo.borrow_mut().insert(key, entry);
         }
         trail.limited |= limited;
         trail.guessed |= guessed;
+        trail.alternatives.extend(choices);
         trail.cut |= cut;
         found
     }
@@ -1619,9 +1664,10 @@ impl World<'_> {
     /// A Python class and its bases in the order that C3 gives them, or `None` if there is no
     /// such order, or a cycle or a limit cut the walk.
     pub(super) fn order(&self, class: Item, trail: &mut Trail) -> Option<Rc<[Ancestor]>> {
-        if let Some((order, keys, guessed)) = self.orders.borrow().get(&class) {
+        if let Some((order, keys, guessed, choices)) = self.orders.borrow().get(&class) {
             self.keys.borrow_mut().extend(keys.iter().cloned());
             trail.guessed |= guessed;
+            trail.alternatives.extend(choices);
             return order.clone();
         }
         if !trail.enter(Step::Supertypes(class)) {
@@ -1629,15 +1675,22 @@ impl World<'_> {
         }
         let (cut, noted) = (trail.cut, self.keys.borrow().len());
         let guessed = std::mem::take(&mut trail.guessed);
+        let choices = std::mem::take(&mut trail.alternatives);
         trail.cut = false;
         let order = self.linearize(class, trail).map(Rc::<[Ancestor]>::from);
         trail.leave();
         let keys = self.noted_since(noted, |_| true);
         if !trail.cut {
-            let entry = (order.clone(), keys, trail.guessed);
+            let entry = (
+                order.clone(),
+                keys,
+                trail.guessed,
+                trail.alternatives.clone(),
+            );
             self.orders.borrow_mut().insert(class, entry);
         }
         trail.guessed |= guessed;
+        trail.alternatives.extend(choices);
         trail.cut |= cut;
         order
     }
@@ -1957,7 +2010,7 @@ impl World<'_> {
             crate::facts::Qualifier::None => site.name.text.clone(),
             crate::facts::Qualifier::Name(chain) => format!("{chain}.{}", site.name.text),
             crate::facts::Qualifier::Imported(module) => {
-                return match self.typescript_module(file, module) {
+                return match self.typescript_module(file, module, trail) {
                     Module::External => Found::External,
                     Module::Missing => Found::Missing,
                     Module::Found { item, guessed } => {

@@ -99,6 +99,8 @@ pub(super) fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
 pub(super) struct TsConfig {
     /// The directory that `baseUrl` names.
     pub base_url: Option<String>,
+    /// The suffixes to try before a source extension, in compiler order.
+    pub suffixes: Vec<String>,
     /// The `paths` patterns with their targets, each target relative to the root.
     pub paths: Vec<(String, Vec<String>)>,
 }
@@ -138,6 +140,7 @@ pub(super) fn tsconfig<'a>(
     // The first that sets a value wins: the file itself, then what it extends.
     let mut base_url = None;
     let mut paths = None;
+    let mut suffixes = None;
     for (path, json) in &chain {
         let options = &json["compilerOptions"];
         let dir = parent(path);
@@ -145,6 +148,16 @@ pub(super) fn tsconfig<'a>(
             && let Some(url) = options["baseUrl"].as_str()
         {
             base_url = join(dir, url);
+        }
+        if suffixes.is_none()
+            && let Some(list) = options["moduleSuffixes"].as_array()
+        {
+            suffixes = Some(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            );
         }
         if paths.is_none()
             && let Some(map) = options["paths"].as_object()
@@ -167,7 +180,11 @@ pub(super) fn tsconfig<'a>(
             })
             .collect()
     });
-    Some(TsConfig { base_url, paths })
+    Some(TsConfig {
+        base_url,
+        paths,
+        suffixes: suffixes.unwrap_or_default(),
+    })
 }
 
 /// The file that `extends` names. A package outside the repository is not found.
@@ -243,14 +260,63 @@ impl Package {
             _ => {}
         }
         if subpath == "." {
-            for field in ["types", "typings", "module", "main"] {
+            for field in [
+                "types",
+                "typings",
+                "module",
+                "main",
+                "browser",
+                "react-native",
+            ] {
                 if let Some(entry) = self.json[field].as_str() {
                     found.push(entry.to_string());
                 }
             }
         }
+        let requested = subpath
+            .strip_prefix("./")
+            .unwrap_or_else(|| type_entry(&self.json));
+        found.extend(versioned(&self.json, requested));
         found.iter().filter_map(|e| join(&self.dir, e)).collect()
     }
+}
+
+pub(super) fn type_entry(json: &Value) -> &str {
+    ["types", "typings", "main"]
+        .into_iter()
+        .find_map(|field| json[field].as_str())
+        .unwrap_or("index")
+}
+
+/// All compiler versions matter. A star stands for the part left by the pattern.
+pub(super) fn versioned(json: &Value, name: &str) -> Vec<String> {
+    let name = name.strip_prefix("./").unwrap_or(name);
+    let mut result = Vec::new();
+    for rules in json["typesVersions"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        for (pattern, values) in rules.as_object().into_iter().flatten() {
+            let matched = match pattern.split_once('*') {
+                Some((before, after)) => name
+                    .strip_prefix(before)
+                    .and_then(|s| s.strip_suffix(after)),
+                None => (pattern == name).then_some(""),
+            };
+            if let Some(part) = matched {
+                for value in values
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    result.push(value.replace('*', part));
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Every file in an `exports` value, whatever conditions lead to it.
