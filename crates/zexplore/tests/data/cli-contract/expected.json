@@ -384,13 +384,15 @@
       "operation": "definitions",
       "limit": "bytes_read",
       "bytes_read": 1,
-      "diagnostic": "index_not_built"
+      "diagnostic": "index_not_built",
+      "first_index_reason": {"code": "index_not_built", "command": "zexplore index"}
     },
     "zero-byte-limit": {
       "operation": "definitions",
       "limit": "bytes_read",
       "bytes_read": 0,
-      "diagnostic": "index_not_built"
+      "diagnostic": "index_not_built",
+      "first_index_reason": {"code": "index_not_built", "command": "zexplore index"}
     }
   }
 }
