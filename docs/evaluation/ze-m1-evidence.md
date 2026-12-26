@@ -120,12 +120,12 @@ What ran on the frozen commit `0b501e36115f1f7dbaebe02981ba15d76ba1891c` before 
 | [FRESH-001](#exp-fresh-001-rename-and-deletion) | review only |
 | [ACC-005](#exp-acc-005-scores-on-the-labelled-fixtures) | **target missed** (TypeScript 13 of 16, target 15), recorded by the owner's decision; review |
 | [ACC-006](#exp-acc-006-evidence-class-and-producer) | review only |
-| [FRESH-002](#exp-fresh-002-revision-and-configuration) | the parser configuration |
+| [FRESH-002](#exp-fresh-002-revision-and-configuration) | review only; the parser version by a local run |
 | [FRESH-004](#exp-fresh-004-current-bytes-or-named-stale-files) | **not met at the candidate** in one case, shown at `6c3b2b2`; review |
 | [FRESH-005](#exp-fresh-005-snapshot-digest) | review; one test failed twice by chance, repaired after the candidate |
 | [EVD-001](#exp-evd-001-citations) | review only |
 | [PERF-001](#exp-perf-001-speed) | pending: the published run on a quiet machine, not before 27 December |
-| [PERF-002](#exp-perf-002-reuse) | the parser configuration |
+| [PERF-002](#exp-perf-002-reuse) | review only; the parser version by a local run |
 | [PRIV-001](#exp-priv-001-offline-and-nothing-executed) | review only |
 | [DET-001](#exp-det-001-stable-order) | review only |
 | [RES-001](#exp-res-001-atomic-publication) | review only |
@@ -354,7 +354,7 @@ def row($lang; $what; $s):
 - **Observed:** the clauses in the table hold where `ok`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** **the parser configuration:** the parser version is compiled in. It is to be shown with a second build of the candidate in which only that version is patched, with no change to main (explore-lead's ruling; after the freeze). The revision test is cited at `6c3b2b2`, where it asserts that the list of stale files is incomplete ([point 4](#said-openly)).
+- **Not shown:** nothing the method asks for. **The parser configuration** is shown by a local run with a [patched parser version](#a-patched-parser-version), not by a test in the repository. The revision test is cited at `6c3b2b2`, where it asserts that the list of stale files is incomplete ([point 4](#said-openly)).
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -364,6 +364,78 @@ def row($lang; $what; $s):
 | [`exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference`](https://github.com/zestfuldevelopment/zexplore/blob/0b501e36115f1f7dbaebe02981ba15d76ba1891c/crates/zexplore/src/engine_tests.rs#L857)<br>`zexplore/src/engine_tests.rs` | the same for a changed file that passes a name on; the digest is the generation's | ok | ok | ok | ok |
 | [`exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation`](https://github.com/zestfuldevelopment/zexplore/blob/6c3b2b2f23a439296eb6684a1eca9ba635e3730d/crates/zexplore/src/engine_tests.rs#L2472) ¶<br>`zexplore/src/engine_tests.rs` | a real `git checkout` and update after the comparison: digests and base of the first generation, nothing from the other revision, the changed file named, the list incomplete | ok | ok | ok | ok |
 | [`exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_update`](https://github.com/zestfuldevelopment/zexplore/blob/a7c58f6e5bc3de80fbb516a1fa098f39999f9493/crates/zexplore/src/engine_tests.rs#L2369) ‡<br>`zexplore/src/engine_tests.rs` | changed `.gitignore` and `tsconfig.json` inside the scope, all three operations: partial and named before the update, nothing parsed by it, then complete with another digest | ok | ok | ok | ok |
+
+#### A patched parser version
+
+The parser version is compiled in, so it was changed in a copy of the candidate with a second build (explore-lead's ruling; no change to `main`). **Debug builds** of `0b501e36115f1f7dbaebe02981ba15d76ba1891c`, Linux ARM64 reference host, rustc 1.100.1, 2026-12-26. One line was patched in `zexplore-syntax/src/lang/mod.rs`, the Python grammar's version from `"0.25.0"` to `"0.25.0+patched"`. The parser itself is the same, so equal answers are what is expected.
+
+A patched source file also changes the digest of the rules, which is part of the configuration too. So there are two patched builds: **B1** has only that line, and **B2** also holds the digest of the rules at the candidate's `a74b866d5392` in `zexplore-index/build.rs`, so that the version string is the only thing that differs.
+
+**Project:** the files of the fixtures `python-similar-names`, `typescript-similar-names` and `rust-similar-names` in one Git repository, 17 code files and 3 settings files. **Questions:** the 79 questions that the scorer has for these fixtures, asked over the whole project. Each patched build started from a copy of the candidate's index folder.
+
+| | Candidate | B1 | B2 |
+| --- | --- | --- | --- |
+| Digest of the rules | `a74b866d5392` | `5be5c4a2c58a` | `a74b866d5392` |
+| Python producer in the answers | `tree-sitter-python 0.25.0` | `tree-sitter-python 0.25.0+patched` | `tree-sitter-python 0.25.0+patched` |
+| Configuration digest of the answers | `5d112aeada7d…` | `19372e88595e…` | `e3f224fe5035…` |
+| Files parsed by the first run | 17, on an empty folder | 17, on the candidate's folder | 17, on the candidate's folder |
+| Files parsed by a second run | 0 | 0 | 0 |
+| Answers that differ from a clean build of the same program | | 0 of 79 | 0 of 79 |
+
+- **All files are parsed again,** the TypeScript and Rust ones too: the parser versions are in the name of the whole index. B1 and B2 each built an index of their own beside the candidate's, and the candidate's next run on that folder parsed nothing.
+- **The answers against the candidate's:** all 79 differ only in the configuration digest, the producers' versions and the time. All 79 are `partial`; the Rust files have macros that are not expanded.
+- **The check can fire:** with only the time set aside, the comparison of the candidate with B1, and with B2, reports all 79.
+
+<details><summary>The program that was added to the copy, as <code>crates/zexplore-ask/examples/parser_config.rs</code></summary>
+
+```rust
+//! Not part of the repository. Updates the index in <index> for <root>, says what it parsed, and
+//! answers each request line.
+use zexplore::engine::Engine;
+use zexplore::request::Request;
+use zexplore_index::update::{Allowed, Updater};
+use zexplore_index::worktree::{Scope, Worktree};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [root, index, requests] = &args[..] else {
+        panic!("usage: <root> <index> <requests>");
+    };
+    let worktree = || Worktree {
+        root: root.into(),
+        grant: Scope::whole(),
+        outer_ignore_rules: String::new(),
+    };
+    let updater = Updater {
+        worktree: worktree(),
+        index: index.into(),
+    };
+    let done = updater.update(Allowed::default()).expect("an update");
+    eprintln!(
+        "parsed {} resolved {} generation {} index {} rules {}",
+        done.files_parsed,
+        done.files_resolved,
+        done.generation,
+        updater.configuration().as_str(),
+        zexplore_index::RULES,
+    );
+    let engine = Engine {
+        worktree: worktree(),
+        index: index.into(),
+        configuration: updater.configuration(),
+    };
+    for line in std::fs::read_to_string(requests).expect("the requests").lines() {
+        let accepted = Request::parse(line).expect("a request");
+        let accepted = accepted.accept(&engine.worktree.grant).expect("accepted");
+        let result = engine.answer("ask".into(), accepted);
+        println!("{}", serde_json::to_string(&result).expect("json"));
+    }
+}
+```
+
+Run as `parser_config <project> <index folder> <file of requests, one JSON request a line>`.
+
+</details>
 
 ### EXP-FRESH-004: current bytes, or named stale files
 
@@ -585,7 +657,7 @@ Median over the whole list, milliseconds, lowest to highest of the three runs:
 - **Observed:** the counts in the table where `ok`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** (a) **the parser configuration itself:** as for FRESH-002, a second build with only the parser version patched (after the freeze). (b) the updater reports re-resolved files, not references: the test marked ‡ takes the number of references from the edges in the index. (c) the comparison with a clean build is of stored rows, not of answers.
+- **Not shown:** (a) **the parser configuration itself** is shown by a local run with a [patched parser version](#a-patched-parser-version), not by a test in the repository; the test below uses an ignore rule instead. (b) the updater reports re-resolved files, not references: the test marked ‡ takes the number of references from the edges in the index. (c) after an edit, the comparison with a clean build is of stored rows; answers are compared with a clean build only after the parser version changes.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
@@ -776,11 +848,10 @@ No row has reviewed evidence, and none is recorded in the matrix. Every row need
 | Row | What closes it | Who |
 | --- | --- | --- |
 | ACC-005 | nothing closes it in ZE-M1: the target is missed and recorded. The rule is ZE-M2 | explore-review judges the row |
-| FRESH-002, PERF-002 | after the freeze, a second build of the candidate with only the parser version patched, showing the other digest and the files parsed again | explore-index |
 | FRESH-004 | nothing closes it at the candidate: a change to the frozen engine would need every check before the freeze again. The evidence for the case is at `6c3b2b2` | explore-review judges the row |
 | PERF-001 | the published run on a quiet machine, not before 27 December, with everything the list's rules ask | explore-harness |
 | RES-006 | accept the two clauses (pause before rebuild, time of last use when read-only) and the control on `c73a65a` | explore-review |
 
-The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-005, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
+The other rows (ACC-001, ACC-002, ACC-006, FRESH-001, FRESH-002, PERF-002, FRESH-005, EVD-001, PRIV-001, DET-001, RES-001, RES-008, PLAT-002, PLAT-003) need only what the first paragraph says.
 
 **Hosts.** The gate "all of the above pass on the four hosts" rests on the hosted runs above. Where a table says "not built", that host has no evidence for that clause.
