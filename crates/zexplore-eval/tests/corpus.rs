@@ -443,3 +443,54 @@ fn exp_plat_001_git_source_uses_blob_bytes() {
     );
     assert!(!into.join(".git").exists());
 }
+
+/// EXP-ACC-003, EXP-COV-003. No fixture has an import as the only use
+/// of a function. Check the distinction from references on two small files.
+#[test]
+fn exp_cov_003_import_alone_allows_verified_empty_callers() {
+    use zexplore_eval::labels::{Labels, Source};
+    let source = Source {
+        id: "import-only",
+        tree_sha256: "test",
+        files: [
+            ("lib.py", b"def parse(): pass\n".as_slice()),
+            ("app.py", b"from lib import parse\n".as_slice()),
+        ]
+        .into(),
+        parsed: vec!["lib.py", "app.py"],
+    };
+    let mut labels = json!({
+        "schema_version": 1, "corpus": source.id, "tree_sha256": source.tree_sha256,
+        "labelling": "exhaustive",
+        "derivation": {"method": "source_reading", "author": "test", "date": "2026-12-26"},
+        "symbols": [
+            {"id": "lib.py#parse", "name": "parse", "kind": "function", "language": "python",
+             "file": "lib.py", "line": 1, "column": 5, "extent": [1,1], "container": null, "requires": "syntax"},
+            {"id": "app.py#", "name": "app", "kind": "module", "language": "python",
+             "file": "app.py", "line": 1, "column": 1, "extent": [1,1], "container": null, "requires": "syntax"}
+        ],
+        "edges": [{"id": "e1", "kind": "imports", "from": "app.py#", "to": "lib.py#parse",
+                   "site": {"file": "app.py", "line": 1, "column": 17, "text": "parse"},
+                   "resolution": "exact", "requires": "syntax"}],
+        "text_matches": [],
+        "queries": [
+            {"id": "uses", "operation": "references", "subject": "lib.py#parse",
+             "expected": {"completeness": "complete", "results": [{"edge": "e1"}], "blockers": []}},
+            {"id": "calls", "operation": "callers", "subject": "lib.py#parse", "depth": 1,
+             "expected": {"completeness": "complete", "results": [], "blockers": []}}
+        ]
+    });
+    let check = |v: &Value| {
+        serde_json::from_value::<Labels>(v.clone())
+            .unwrap()
+            .check(&source)
+    };
+    assert_eq!(check(&labels), Vec::<String>::new());
+    labels["queries"][1]["expected"]["results"] =
+        json!([{"symbol": "app.py#", "depth": 1, "certainty": "certain"}]);
+    assert!(
+        check(&labels)
+            .iter()
+            .any(|p| p.contains("calls: the edges give"))
+    );
+}

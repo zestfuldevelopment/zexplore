@@ -4,6 +4,7 @@
 //! without a new recorded version of `corpus/fixtures/floors.json`.
 
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use zexplore_eval::digest;
@@ -144,4 +145,137 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
         .unwrap();
     edge["requires"] = json!("types");
     assert_ne!(floors["languages"], derived(&labelled));
+}
+
+/// EXP-ACC-003, EXP-ACC-005. Count sites once across the whole graph. Count
+/// distinct results per query, including those reached only through candidates.
+/// The corpus reader checks the answers themselves against the labelled edges.
+#[test]
+fn exp_acc_005_call_floors_cover_every_fixture() {
+    let floors = read(&fixtures().join("floors.json"));
+    assert_eq!(floors["version"], 4);
+    let labelled = labelled();
+    for operation in ["callers", "callees"] {
+        check_call_floors(&floors, &labelled, operation);
+    }
+}
+
+fn check_call_floors(floors: &Value, labelled: &[(String, Value, Value)], operation: &str) {
+    let languages = floors[operation]["languages"].as_object().unwrap();
+    assert!(
+        languages
+            .keys()
+            .eq(floors["languages"].as_object().unwrap().keys())
+    );
+    for (language, floor) in languages {
+        let mut sites = json!({
+            "labelled": 0, "required": 0, "may_be_missed": [],
+            "dispatch": 0, "unresolvable": 0
+        });
+        let mut queries = json!({"complete": 0, "partial": 0, "certain": 0, "possible": 0});
+        let mut complete = Vec::new();
+        for (name, manifest, labels) in labelled {
+            if manifest["languages"][0] != *language {
+                continue;
+            }
+            let calls = list(labels, "edges")
+                .iter()
+                .filter(|e| e["kind"] == "calls");
+            for edge in calls {
+                match edge["resolution"].as_str().unwrap() {
+                    "external" => continue,
+                    "unresolvable" => {
+                        add(&mut sites["unresolvable"], 1);
+                        continue;
+                    }
+                    "dispatch" => add(&mut sites["dispatch"], 1),
+                    "exact" => {}
+                    other => panic!("{name}: unexpected resolution {other}"),
+                }
+                counts(name, std::iter::once(edge), &mut sites);
+            }
+            let questions: Vec<_> = list(labels, "queries")
+                .iter()
+                .filter(|q| q["operation"] == operation)
+                .collect();
+            assert!(questions.iter().any(|q| q["depth"] == 1), "{name}");
+            if name.ends_with("-similar-names") {
+                let current = format!("{operation}-current");
+                let subject = &questions.iter().find(|q| q["id"] == current).unwrap()["subject"];
+                let depths: BTreeSet<_> = questions
+                    .iter()
+                    .filter(|q| q["subject"] == *subject)
+                    .map(|q| q["depth"].as_u64().unwrap())
+                    .collect();
+                assert!(depths.is_superset(&[1, 2, 3].into()), "{name}");
+            }
+            for query in questions {
+                let expected = &query["expected"];
+                let status = expected["completeness"].as_str().unwrap();
+                add(&mut queries[status], 1);
+                if status == "complete" {
+                    complete.push(format!("{name}: {}", query["id"].as_str().unwrap()));
+                }
+                for hit in list(expected, "results") {
+                    add(&mut queries[hit["certainty"].as_str().unwrap()], 1);
+                }
+            }
+        }
+        assert_eq!(floor["sites"], sites, "{language}");
+        assert_eq!(floor["queries"], queries, "{language}");
+        // EXP-COV-003. Each complete label belongs to exactly one list. Keep
+        // duplicates visible, including an exception also counted as required.
+        let coverage = &floor["complete_answers"];
+        let of = list(coverage, "of");
+        let mut listed: Vec<_> = of.iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+        for (id, reason) in coverage["may_be_partial"].as_object().unwrap() {
+            assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
+            listed.push(id.clone());
+        }
+        listed.sort();
+        complete.sort();
+        assert_eq!(listed, complete, "{language}");
+        assert_eq!(
+            coverage["at_least"],
+            (of.len() * 9).div_ceil(10),
+            "{language}"
+        );
+    }
+}
+
+/// EXP-ACC-003. Every call site has a direct question about its owner, including
+/// external and open calls. Reverse a callers result at the same requested limit,
+/// since a longer path can change certainty. The blockers can differ by direction.
+#[test]
+fn exp_acc_003_every_labelled_caller_has_the_reverse_question() {
+    for (name, _, labels) in labelled() {
+        let queries = list(&labels, "queries");
+        let mut callees = std::collections::BTreeMap::new();
+        for q in queries.iter().filter(|q| q["operation"] == "callees") {
+            let key = (q["subject"].as_str().unwrap(), q["depth"].as_u64().unwrap());
+            assert!(callees.insert(key, q).is_none(), "{name} duplicate {key:?}");
+        }
+        for edge in list(&labels, "edges")
+            .iter()
+            .filter(|e| e["kind"] == "calls")
+        {
+            let owner = edge["from"].as_str().unwrap();
+            assert!(callees.contains_key(&(owner, 1)), "{name} {owner}");
+        }
+        for q in queries.iter().filter(|q| q["operation"] == "callers") {
+            let limit = q["depth"].as_u64().unwrap();
+            for hit in list(&q["expected"], "results") {
+                let caller = hit["symbol"].as_str().unwrap();
+                let reverse = callees
+                    .get(&(caller, limit))
+                    .unwrap_or_else(|| panic!("{name} needs callees of {caller} at depth {limit}"));
+                let mut expected = hit.clone();
+                expected["symbol"] = q["subject"].clone();
+                assert!(
+                    list(&reverse["expected"], "results").contains(&expected),
+                    "{name} {caller} at depth {limit} should reach {expected}"
+                );
+            }
+        }
+    }
 }

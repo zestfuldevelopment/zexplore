@@ -275,6 +275,60 @@ fn exp_fresh_001_an_edit_changes_the_answers_in_files_that_did_not_change() {
     assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "renamed");
 }
 
+/// ZEXP-182. A computed member key comes from a third file. Editing it can change
+/// the certainty of the call to `load`, which still names the written method.
+#[test]
+fn zexp_182_exp_fresh_001_updates_to_an_imported_computed_key_equal_a_clean_build() {
+    use zexplore_syntax::edges::EdgeKind;
+    use zexplore_syntax::evidence::EvidenceClass;
+
+    let matching = "export const key = 'load';\n";
+    let different = "export const key = 'loads';\n";
+    let dir = Dir::new(&[
+        ("key.ts", matching),
+        (
+            "base.ts",
+            "import { key } from './key';\n\
+                     export class Base { load() {} loads() {} [key]() {} }",
+        ),
+        (
+            "caller.ts",
+            "import { Base } from './base';\n\
+                       export class Caller extends Base { run() { this.load(); } }",
+        ),
+    ]);
+    let updater = dir.whole();
+    let check = |step, open, class, parsed| {
+        let updated = updater.update(ANY).unwrap();
+        assert_eq!(updated.files_parsed, parsed, "{step}");
+        assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), step);
+
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let load = view.definition("base.ts", "Base.load").unwrap().unwrap();
+        let edges = view.edges("caller.ts").unwrap();
+        let call: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Calls)
+            .collect();
+        let [call] = call.as_slice() else {
+            panic!("{step}: {call:?}");
+        };
+        assert_eq!(
+            (call.to, call.open, call.class),
+            (Some(load.key), open, class),
+            "{step}"
+        );
+    };
+    check("matching key", true, EvidenceClass::Inferred, 3);
+    dir.write("key.ts", different);
+    check("different key", false, EvidenceClass::Syntactic, 1);
+    dir.remove("key.ts");
+    check("key file deleted", true, EvidenceClass::Inferred, 0);
+    dir.write("key.ts", different);
+    check("key file restored", false, EvidenceClass::Syntactic, 1);
+}
+
 /// Numbers that look random and are the same in every run (xorshift).
 struct Random(u64);
 impl Random {
@@ -475,17 +529,70 @@ fn edits_of(
                 "take a line out of"
             }
         };
-        let done = updater.update(ANY).unwrap();
         let what = format!("{case}, step {step}: {edit} {path}");
-        let now = rows(&updater.index);
-        assert_same(&now, &dir.clean(Scope::whole()), &what);
-        filled.extend(
-            now.iter()
-                .filter_map(|row| Some(row.split('"').nth(1)?.to_owned())),
-        );
+        let done = check_edit(&dir, &updater, &what, filled);
         reached += usize::from(done.files_with_new_edges > done.files_parsed);
     }
     reached
+}
+
+fn check_edit(dir: &Dir, updater: &Updater, what: &str, filled: &mut BTreeSet<String>) -> Updated {
+    let done = updater.update(ANY).unwrap();
+    let now = rows(&updater.index);
+    assert_same(&now, &dir.clean(Scope::whole()), what);
+    filled.extend(
+        now.iter()
+            .filter_map(|row| Some(row.split('"').nth(1)?.to_owned())),
+    );
+    done
+}
+
+/// A bare staticmethod proves only `Shape.create` is wrapped. The similarly named `creates`
+/// method is plain. Shadowing the decorator takes back the proof, even in an unedited file.
+fn edit_builtin_method_wrappers(filled: &mut BTreeSet<String>) {
+    let plain =
+        "class Shape:\n    def create(self):\n        pass\n    def creates(self):\n        pass\n";
+    let decorated = "class Shape:\n    @staticmethod\n    def create():\n        pass\n    def creates(self):\n        pass\n";
+    let shadowed = format!("def staticmethod(method):\n    return method\n\n{decorated}");
+    let wildcard = format!("from hooks import *\n\n{decorated}");
+    let hook = "def keep(method):\n    return method\n";
+    let export = "def staticmethod(method):\n    return method\n";
+    let rebind =
+        "import builtins\ndef keep(method):\n    return method\nbuiltins.staticmethod = keep\n";
+    let dir = Dir::new(&[("shape.py", plain), ("hooks.py", hook)]);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    for (what, path, text, wrapper) in [
+        ("add decorator", "shape.py", Some(decorated), Some(2)),
+        ("remove decorator", "shape.py", Some(plain), None),
+        ("restore decorator", "shape.py", Some(decorated), Some(2)),
+        ("shadow the name", "shape.py", Some(shadowed.as_str()), None),
+        ("remove local shadow", "shape.py", Some(decorated), Some(2)),
+        (
+            "import from hooks",
+            "shape.py",
+            Some(wildcard.as_str()),
+            Some(4),
+        ),
+        ("export the name", "hooks.py", Some(export), None),
+        ("remove the export", "hooks.py", Some(hook), Some(4)),
+        ("replace the builtin", "hooks.py", Some(rebind), None),
+        ("restore the builtin", "hooks.py", Some(hook), Some(4)),
+        ("delete decorated file", "shape.py", None, None),
+    ] {
+        match text {
+            Some(text) => dir.write(path, text),
+            None => dir.remove(path),
+        }
+        check_edit(&dir, &updater, what, filled);
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        assert_eq!(
+            view.builtin_method_wrappers("shape.py").unwrap(),
+            wrapper.into_iter().collect(),
+            "{what}"
+        );
+    }
 }
 
 /// Edits of the labelled cases, whose files show the forms that the resolver has a rule for. After
@@ -567,6 +674,7 @@ fn exp_fresh_001_edits_that_reach_each_table_equal_a_clean_build() {
     let mut filled = BTreeSet::new();
     let reached = edits_of("each table", &files, 1, 40, &mut filled);
     assert!(reached >= 5, "only in {reached} steps");
+    edit_builtin_method_wrappers(&mut filled);
     let dir = Dir::new(&[("a.py", "")]);
     dir.whole().update(ANY).unwrap();
     let [path] = &databases(&dir.0.join("index"))[..] else {
@@ -973,4 +1081,72 @@ fn exp_acc_006_the_digest_of_the_rules_changes_with_any_source() {
     dir.write("a/b/two.rs", "fn two() {}\nfn");
     dir.write("a/one.rs", " one() {}\n");
     assert_ne!(digest(), before);
+}
+
+/// EXP-ACC-003, EXP-DET-002. The same bytes at the same column can name a
+/// type before an edit and a value afterwards. Read both from the generation
+/// that supplies the incoming calls.
+#[test]
+fn exp_det_002_indexed_type_uses_and_calls_follow_an_edit() {
+    let initial = "class Parser {}\nlet item: Parser;\nfunction make() { return new Parser(); }\n";
+    let dir = Dir::new(&[("app.ts", initial)]);
+    let updater = dir.whole();
+    let check = |is_type: bool, count| {
+        updater.update(ANY).unwrap();
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let parser = view.definition("app.ts", "Parser").unwrap().unwrap();
+        let sites = view.references(parser.key).unwrap();
+        let types = view.type_only_sites("app.ts").unwrap();
+        assert_eq!(
+            sites[0].name.at,
+            zexplore_syntax::facts::Position {
+                line: 2,
+                column: 11
+            }
+        );
+        assert_eq!(types.contains(&sites[0].name.at), is_type);
+        assert_eq!(types.len(), usize::from(is_type));
+        assert!(view.type_only_sites("missing.ts").unwrap().is_empty());
+        let calls = view.incoming_calls(parser.key, |_| true).unwrap();
+        assert_eq!(calls.len(), count);
+        for call in calls {
+            assert!(call.declared && !call.open);
+            assert_eq!(call.site.from.as_deref(), Some("make"));
+        }
+    };
+    check(true, 1);
+    dir.write(
+        "app.ts",
+        "class Parser {}\nlet item= Parser;\nfunction make() { return item; }\n",
+    );
+    check(false, 0);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "value");
+    dir.write("app.ts", initial);
+    check(true, 1);
+    assert_same(&rows(&updater.index), &dir.clean(Scope::whole()), "type");
+}
+
+/// EXP-DET-002. Adding a decorator to another member leaves the token
+/// and its resolved target fixed, but can invalidate its type-only proof.
+#[test]
+fn exp_det_002_decorator_metadata_survives_index_round_trip() {
+    let plain = "class Parser {}\nclass Service { p!: Parser; run() {} }\n";
+    let dir = Dir::new(&[("app.ts", plain)]);
+    let updater = dir.whole();
+    for (source, exempt) in [
+        (plain.to_owned(), true),
+        (plain.replace("run()", "@inject() run()"), false),
+        (plain.to_owned(), true),
+    ] {
+        dir.write("app.ts", source.as_str());
+        updater.update(ANY).unwrap();
+        let mut reader = Reader::open(&updater.index, &updater.configuration()).unwrap();
+        let view = reader.view().unwrap();
+        let parser = view.definition("app.ts", "Parser").unwrap().unwrap();
+        let sites = view.references(parser.key).unwrap();
+        assert_eq!(sites.len(), 1);
+        let types = view.type_only_sites("app.ts").unwrap();
+        assert_eq!(types.contains(&sites[0].name.at), exempt);
+    }
 }

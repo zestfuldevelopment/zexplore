@@ -52,13 +52,16 @@ fn facts(definitions: Vec<Definition>) -> FileFacts {
         definitions,
         scopes: Vec::new(),
         sites: Vec::new(),
+        subscripted_bases: Default::default(),
         imports: Vec::new(),
         exports: vec![],
         assigned_members: Default::default(),
         modules: Default::default(),
         computed: Default::default(),
+        closed: Default::default(),
         rebound: Default::default(),
         dataclasses: Default::default(),
+        metadata_types: Default::default(),
         replaced_properties: Default::default(),
         patched_members: Default::default(),
         rewritten: Default::default(),
@@ -86,6 +89,7 @@ fn edge(kind: EdgeKind, line: u32, column: u32, from: Option<usize>, outcome: Ou
         outcome,
         class,
         whole: false,
+        only_offered: false,
     }
 }
 fn exact(path: &str) -> Outcome {
@@ -579,6 +583,39 @@ fn exp_cov_003_an_unresolved_site_is_open_even_if_all_its_candidates_are_known()
     });
 }
 
+/// EXP-COV-003: a call by a computed name whose receiver shows all it can run is open to those
+/// only. A similarly named function beside the candidate is not held open by it.
+#[test]
+fn exp_cov_003_a_call_that_is_open_to_its_candidates_only_is_listed_under_them() {
+    let dir = Dir::new("only");
+    let mut call = edge(
+        EdgeKind::Calls,
+        2,
+        1,
+        None,
+        Outcome::Unresolved {
+            reason: Reason::ComputedName,
+            candidates: vec![target("src/config.py", "parse_config")],
+            complete: true,
+        },
+    );
+    call.only_offered = true;
+    let mut code = code();
+    code[2].2 = vec![call];
+    build(&dir, &code);
+    with_view(&dir, |view| {
+        let total = |which| view.open_sites(which, 9, |_| true).unwrap().total;
+        let found = view.definitions("parse_config").unwrap();
+        let candidate = found.iter().find(|d| d.path == "src/config.py");
+        let other = found.iter().find(|d| d.path != "src/config.py");
+        let (candidate, other) = (candidate.unwrap().key, other.unwrap().key);
+        assert_eq!(total(Open::ForAnySubject), 0);
+        assert_eq!(total(Open::Among(Some(candidate))), 1);
+        assert_eq!(total(Open::Among(Some(other))), 0);
+        assert_eq!(total(Open::Among(None)), 1);
+    });
+}
+
 #[test]
 fn exp_cov_003_totals_count_the_places_in_the_files_asked_for() {
     let dir = Dir::new("in-files");
@@ -994,4 +1031,61 @@ fn exp_cov_002_a_place_that_passes_a_module_on_is_kept_with_its_edge() {
     assert_eq!(passed_on("src/legacy.py"), std::slice::from_ref(&site));
     assert_eq!(passed_on("src/config.py"), [site]);
     assert!(loads().is_empty());
+}
+
+/// EXP-ACC-003, EXP-COV-002. A call may reach the subject even when it
+/// names something else. A reference at the same token must stay separate.
+#[test]
+fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
+    let dir = Dir::new("incoming");
+    let mut files = code();
+    let current = target("src/config.py", "parse_config");
+    let legacy = target("src/legacy.py", "parse_config");
+    let dispatch = Outcome::Dispatch {
+        to: current.clone(),
+        candidates: vec![current, legacy],
+        complete: true,
+    };
+    let mut inferred = edge(EdgeKind::Calls, 4, 22, Some(0), exact("src/config.py"));
+    inferred.class = EvidenceClass::Inferred;
+    files[2].2.extend([
+        edge(EdgeKind::Calls, 5, 5, Some(0), dispatch),
+        edge(EdgeKind::References, 5, 5, Some(0), exact("src/legacy.py")),
+        inferred,
+    ]);
+    build(&dir, &files);
+    with_view(&dir, |view| {
+        let key = |file| view.definition(file, "parse_config").unwrap().unwrap().key;
+        let current = key("src/config.py");
+        let legacy = key("src/legacy.py");
+        let calls = view.incoming_calls(current, |_| true).unwrap();
+        let sites: Vec<_> = calls.iter().map(|c| c.site.clone()).collect();
+        assert_eq!(
+            shown(&sites),
+            [
+                "src/main.py:4:5 Calls run",
+                "src/main.py:4:22 Calls run",
+                "src/main.py:5:5 Calls run",
+                "src/plugin.py:2:12 Calls load",
+            ]
+        );
+        assert_eq!(sites[1].class, EvidenceClass::Inferred);
+        assert_eq!(sites[3].reason, Some(Reason::UntypedReceiver));
+        let flags: Vec<_> = calls.iter().map(|c| (c.declared, c.open)).collect();
+        assert_eq!(
+            flags,
+            [(true, false), (true, false), (true, false), (false, true)]
+        );
+
+        let calls = view
+            .incoming_calls(legacy, |p| p != "src/plugin.py")
+            .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].site, sites[2]);
+        assert!(!calls[0].declared && !calls[0].open);
+        assert!(calls[1].declared);
+        assert_eq!(calls[1].site.path, "src/old.py");
+        assert_eq!(calls[1].site.from, None);
+        assert!(view.incoming_calls(current, |_| false).unwrap().is_empty());
+    });
 }

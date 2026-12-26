@@ -344,6 +344,60 @@
         ],
         "blockers": []
       }
+    },
+    {
+      "id": "callees-line", "operation": "callees",
+      "subject": "src/config.ts#parseConfigLine", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-legacy", "operation": "callees",
+      "subject": "src/legacy.ts#parseLegacy", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load", "operation": "callees",
+      "subject": "src/loader.ts#load", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-migrate", "operation": "callees",
+      "subject": "src/loader.ts#migrate", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/legacy.ts#parseLegacy", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-migrate-2", "operation": "callees",
+      "subject": "src/loader.ts#migrate", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/legacy.ts#parseLegacy", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "The legacy parseConfig appears once at depth one. Cite both e8 here and e3 inside parseLegacy at depth two."
+    },
+    {
+      "id": "callees-read-line", "operation": "callees",
+      "subject": "src/loader.ts#readLine", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-named", "operation": "callees",
+      "subject": "src/loader.ts#runNamed", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e10"], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "possible"},
+        {"symbol": "src/legacy.ts#parseLegacy", "depth": 1, "certainty": "possible"}
+      ]}
     }
   ]
 }

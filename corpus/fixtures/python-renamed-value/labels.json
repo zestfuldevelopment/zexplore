@@ -173,6 +173,21 @@
       "depth": 1,
       "expected": {"completeness": "complete", "results": [], "blockers": []},
       "note": "Verified empty. The function never escapes, and nothing reads or writes its module by a computed name."
+    },
+    {
+      "id": "callees-build", "operation": "callees",
+      "subject": "plugins.py#build", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "plugins.py#Plugin", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-call", "operation": "callees",
+      "subject": "plugins.py#call", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e4"], "results": [
+        {"symbol": "plugins.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "plugins.py#parse_yaml", "depth": 1, "certainty": "possible"}
+      ]}
     }
   ]
 }

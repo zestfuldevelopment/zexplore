@@ -621,9 +621,10 @@ fn erased(statement: Node) -> Vec<Position> {
     // Without a path or a list of names, the statement exports a declaration of its own.
     let names_others = declares
         || statement.child_by_field_name("source").is_some()
+        // A comment can be the first named child before the clause.
         || statement
-            .named_child(0)
-            .is_some_and(|c| c.kind() == "export_clause");
+            .named_children(&mut statement.walk())
+            .any(|c| c.kind() == "export_clause");
     if !names_others {
         return places;
     }
@@ -1227,12 +1228,14 @@ pub(crate) struct At<'a, 't> {
 
 impl At<'_, '_> {
     pub(crate) fn parent(self) -> Option<Self> {
+        #[cfg(test)]
+        crate::closed::step();
         let (&node, above) = self.above.split_last()?;
         Some(At { node, above })
     }
 
     /// The nodes around it, from the outermost.
-    pub(crate) fn around(&self) -> impl Iterator<Item = &Node<'_>> {
+    pub(crate) fn around(&self) -> impl ExactSizeIterator<Item = &Node<'_>> {
         self.above.iter()
     }
 }
@@ -1248,6 +1251,8 @@ pub(crate) fn each_node<'t>(root: Node<'t>, mut visit: impl FnMut(At<'_, 't>) ->
             node,
             above: &above,
         };
+        #[cfg(test)]
+        crate::closed::step();
         if visit(here) && cursor.goto_first_child() {
             above.push(node);
             continue;

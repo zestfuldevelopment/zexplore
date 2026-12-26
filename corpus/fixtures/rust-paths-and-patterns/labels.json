@@ -928,6 +928,82 @@
         "results": [{"symbol": "src/uses.rs#level", "depth": 1, "certainty": "possible"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-code",
+      "operation": "callers",
+      "subject": "src/uses.rs#code",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "src/uses.rs#run", "depth": 1, "certainty": "possible"}],
+        "blockers": ["e44"]
+      },
+      "note": "run_code passes code at e47. The call through the function pointer in run needs runtime evidence."
+    },
+    {
+      "id": "callees-build", "operation": "callees",
+      "subject": "src/uses.rs#build", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/runtime.rs#Builder.new", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-empty", "operation": "callees",
+      "subject": "src/uses.rs#empty", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "e37 calls Vec::new outside the snapshot. It cannot name Builder.new. The separate Rust macro gap still applies to tool answers."
+    },
+    {
+      "id": "callees-code", "operation": "callees",
+      "subject": "src/uses.rs#code", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []}
+    },
+    {
+      "id": "callees-level", "operation": "callees",
+      "subject": "src/uses.rs#level", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/state.rs#Mode.level", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/state.rs#<StateLog as Mode>.level", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-where", "operation": "callees",
+      "subject": "src/uses.rs#level_where", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/uses.rs#level", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-where-2", "operation": "callees",
+      "subject": "src/uses.rs#level_where", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/uses.rs#level", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/state.rs#Mode.level", "depth": 2, "certainty": "certain"},
+        {"symbol": "src/state.rs#<StateLog as Mode>.level", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-run", "operation": "callees",
+      "subject": "src/uses.rs#run", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e44"], "results": [
+        {"symbol": "src/uses.rs#code", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-run-code", "operation": "callees",
+      "subject": "src/uses.rs#run_code", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/uses.rs#run", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-run-code-2", "operation": "callees",
+      "subject": "src/uses.rs#run_code", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e44"], "results": [
+        {"symbol": "src/uses.rs#run", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/uses.rs#code", "depth": 2, "certainty": "possible"}
+      ]}
     }
   ]
 }

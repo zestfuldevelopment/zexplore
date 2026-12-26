@@ -194,6 +194,32 @@
       "depth": 1,
       "expected": {"completeness": "partial", "results": [], "blockers": []},
       "note": "Unknown, not verified empty."
+    },
+    {
+      "id": "callees-current", "operation": "callees",
+      "subject": "config.py#parse_config", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "results": [
+        {"symbol": "config.py#parse_config_line", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-run", "operation": "callees",
+      "subject": "legacy.py#run", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e2"], "results": [
+        {"symbol": "legacy.py#parse_config", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-run-legacy", "operation": "callees",
+      "subject": "legacy.py#run_legacy", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": [], "results": [
+        {"symbol": "legacy.py#run", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-unused", "operation": "callees",
+      "subject": "config.py#unused_config", "depth": 1,
+      "expected": {"completeness": "partial", "results": [], "blockers": []}
     }
   ],
   "other_blockers": [

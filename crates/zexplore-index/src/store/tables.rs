@@ -1,6 +1,6 @@
 //! The rows of one generation. Any change to a table, to what a value means or to a number below
-//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
-//! it, and only from an index whose name has the digest of this very code.
+//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: it is read only
+//! from an index whose name has the digest of this very code.
 use super::OpenError;
 use super::outside::{self, OutsideImport};
 use crate::snapshot::Sha256;
@@ -79,6 +79,7 @@ CREATE INDEX IF NOT EXISTS edge_target ON edge(target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_from ON edge(from_definition) WHERE from_definition IS NOT NULL;
 CREATE INDEX IF NOT EXISTS edge_open ON edge(name, open) WHERE open > 0;
 CREATE INDEX IF NOT EXISTS edge_any_subject ON edge(file) WHERE open = 2;
+CREATE INDEX IF NOT EXISTS edge_for_these ON edge(file) WHERE open = 3;
 CREATE TABLE IF NOT EXISTS candidate(
     file INTEGER NOT NULL,
     line INTEGER NOT NULL,
@@ -189,6 +190,11 @@ CREATE TABLE IF NOT EXISTS folder_use(
     PRIMARY KEY (file, n)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS folder_use_folder ON folder_use(folder);
+CREATE TABLE IF NOT EXISTS builtin_method_wrapper(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    PRIMARY KEY (file, line)
+) WITHOUT ROWID;
 -- The names that a file uses for all that they stand for. In Python also those it renames.
 CREATE TABLE IF NOT EXISTS whole_name(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -231,6 +237,8 @@ const UNRESOLVED: u8 = 3;
 const CLOSED: u8 = 0;
 const OPEN: u8 = 1;
 const OPEN_FOR_ANY: u8 = 2;
+/// Open, but only to the symbols that are candidates: nothing else can run there.
+const OPEN_FOR_OFFERED: u8 = 3;
 // What lies at a path. Its content is a digest, or the commit of a submodule.
 const FILE: u8 = 0;
 const LINK: u8 = 1;
@@ -327,6 +335,9 @@ pub enum Open<'a> {
     Named(&'a str),
     /// Those that may reach any subject: evaluated code and computed names.
     ForAnySubject,
+    /// Those that are open to their candidates only, and have this definition among them.
+    /// Without one, all that are open so.
+    Among(Option<DefinitionKey>),
     /// All of them, for a subject that escapes as a value and may be reached by any name.
     All,
 }
@@ -349,13 +360,17 @@ struct EdgeRow {
     target: Option<i64>,
     /// Whether a module that the edge may lead to is passed on there.
     whole: bool,
+    /// See [`Edge::only_offered`].
+    only_offered: bool,
     candidates: BTreeSet<i64>,
 }
 
 impl EdgeRow {
     fn open(&self) -> u8 {
         let for_any = [Reason::ComputedName, Reason::EvaluatedCode];
-        if for_any
+        if self.only_offered {
+            OPEN_FOR_OFFERED
+        } else if for_any
             .map(|r| UNRESOLVED + number(&REASONS, r))
             .contains(&self.outcome)
         {
@@ -531,7 +546,14 @@ impl Update<'_> {
                 .prepare_cached("INSERT OR IGNORE INTO own_export VALUES (?, ?, ?, ?)")?
                 .execute(params![id, name, at.line, at.column])?;
         }
-        for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
+        let constants = facts.iter().flat_map(|facts| {
+            let computed = &facts.computed;
+            computed
+                .constants
+                .iter()
+                .chain(computed.implicit_enum_numbers(&file.path))
+        });
+        for at in constants {
             self.0
                 .prepare_cached("INSERT OR IGNORE INTO written_constant VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;
@@ -547,6 +569,7 @@ impl Update<'_> {
                 "edge",
                 "outside_import",
                 "folder_use",
+                "builtin_method_wrapper",
                 "whole_name",
             ];
             self.clear(id, &tables)?;
@@ -699,6 +722,7 @@ impl Update<'_> {
             "erased",
             "outside_import",
             "folder_use",
+            "builtin_method_wrapper",
             "whole_name",
             "definition",
         ];
@@ -745,6 +769,26 @@ impl Update<'_> {
                 ])?;
         }
         Ok(true)
+    }
+
+    /// Records the lines whose method wrapper the resolver could prove.
+    pub fn put_builtin_method_wrappers(
+        &self,
+        path: &str,
+        lines: &BTreeSet<u32>,
+    ) -> Result<(), OpenError> {
+        let file = self.file_id(path)?;
+        let old = builtin_method_wrappers(self.0, path)?;
+        if &old != lines {
+            self.clear(file, &["builtin_method_wrapper"])?;
+            let mut insert = self
+                .0
+                .prepare_cached("INSERT INTO builtin_method_wrapper VALUES (?, ?)")?;
+            for line in lines {
+                insert.execute(params![file, line])?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the edges of a file, after every file that they name was put. `from` counts in
@@ -870,6 +914,7 @@ impl Update<'_> {
             class: number(&CLASSES, edge.class),
             target,
             whole: edge.whole,
+            only_offered: edge.only_offered,
             candidates,
         };
         Ok(((at.line, at.column, number(&KINDS, edge.kind)), row))
@@ -890,7 +935,7 @@ impl Update<'_> {
     fn edge_rows(&self, file: i64) -> Result<BTreeMap<At, EdgeRow>, OpenError> {
         let mut find = self.0.prepare_cached(
             "SELECT line, column, kind, n, name, alias, from_definition, outcome, complete, class,
-                 target, whole FROM edge WHERE file = ?",
+                 target, whole, open FROM edge WHERE file = ?",
         )?;
         let row = |r: &Row| {
             let row = EdgeRow {
@@ -902,6 +947,7 @@ impl Update<'_> {
                 class: r.get(9)?,
                 target: r.get(10)?,
                 whole: r.get(11)?,
+                only_offered: r.get::<_, u8>(12)? == OPEN_FOR_OFFERED,
                 candidates: BTreeSet::new(),
             };
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), row))
@@ -960,6 +1006,18 @@ pub struct StoredSite {
     pub class: EvidenceClass,
     /// Why the target is not known, for an unresolved site.
     pub reason: Option<Reason>,
+}
+
+/// One incoming call, in source order. A candidate is possible even when
+/// the site has a syntactic link to the method it declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCall {
+    pub site: StoredSite,
+    /// The target is the declared one. This alone does not prove certainty:
+    /// the site's evidence may be inferred.
+    pub declared: bool,
+    /// Unresolved or dispatched with an incomplete candidate list.
+    pub open: bool,
 }
 
 /// An edge as it was put, without the names of its ends.
@@ -1062,21 +1120,25 @@ fn first_sites(
         if places > limit {
             break;
         }
-        let outcome: u8 = r.get(7)?;
-        let reason = outcome.checked_sub(UNRESOLVED);
-        found.push(StoredSite {
-            path: r.get(0)?,
-            kind: listed(&KINDS, r.get(1)?)?,
-            name: Token {
-                text: r.get(2)?,
-                at,
-            },
-            from: r.get(5)?,
-            class: listed(&CLASSES, r.get(6)?)?,
-            reason: reason.map(|n| listed(&REASONS, n)).transpose()?,
-        });
+        found.push(read_site(r, at)?);
     }
     Ok(found)
+}
+
+fn read_site(r: &Row, at: Position) -> Result<StoredSite, OpenError> {
+    let outcome: u8 = r.get(7)?;
+    let reason = outcome.checked_sub(UNRESOLVED);
+    Ok(StoredSite {
+        path: r.get(0)?,
+        kind: listed(&KINDS, r.get(1)?)?,
+        name: Token {
+            text: r.get(2)?,
+            at,
+        },
+        from: r.get(5)?,
+        class: listed(&CLASSES, r.get(6)?)?,
+        reason: reason.map(|n| listed(&REASONS, n)).transpose()?,
+    })
 }
 
 /// The files that export this target again, and with `imports` also those that import it, as the
@@ -1207,6 +1269,17 @@ pub(super) fn held_by_an_import(
         Ok((r.get(0)?, Position { line, column }))
     })?;
     Ok(places.collect::<Result<_, _>>()?)
+}
+
+pub(super) fn builtin_method_wrappers(
+    db: &Connection,
+    path: &str,
+) -> Result<BTreeSet<u32>, OpenError> {
+    let mut query = db.prepare_cached(
+        "SELECT b.line FROM builtin_method_wrapper b JOIN file f ON f.id = b.file WHERE f.path = ?",
+    )?;
+    let lines = query.query_map([path], |row| row.get(0))?;
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// The places that stand for this package without a file. An import that no other file can take the
@@ -1405,6 +1478,57 @@ pub(super) fn references(
     sites(&mut find, params![target.0, overrides])
 }
 
+pub(super) fn incoming_calls(
+    db: &Connection,
+    target: DefinitionKey,
+    in_file: impl Fn(&str) -> bool,
+) -> Result<Vec<StoredCall>, OpenError> {
+    // Keep both reverse indexes usable. A dispatch can list its declared
+    // method among its candidates too. An unresolved edge has a NULL target.
+    let mut find = db.prepare_cached(&format!(
+        "SELECT {SITE}, 1 AS declared, e.open, e.n
+         FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.kind = ?2
+         UNION ALL
+         SELECT {SITE}, 0 AS declared, e.open, e.n
+         FROM candidate c JOIN edge e USING (file, line, column, kind, n)
+         JOIN file f ON f.id = e.file
+         WHERE c.target = ?1 AND c.kind = ?2 AND e.target IS NOT ?1
+         ORDER BY f.path, e.line, e.column, e.n"
+    ))?;
+    let mut rows = find.query(params![target.0, number(&KINDS, EdgeKind::Calls)])?;
+    let mut calls = Vec::new();
+    while let Some(r) = rows.next()? {
+        if !in_file(r.get_ref(0)?.as_str().map_err(damaged)?) {
+            continue;
+        }
+        let at = Position {
+            line: r.get(3)?,
+            column: r.get(4)?,
+        };
+        calls.push(StoredCall {
+            site: read_site(r, at)?,
+            declared: r.get(8)?,
+            open: r.get::<_, u8>(9)? != CLOSED,
+        });
+    }
+    Ok(calls)
+}
+
+pub(super) fn type_only_sites(
+    db: &Connection,
+    path: &str,
+) -> Result<BTreeSet<Position>, OpenError> {
+    let mut find =
+        db.prepare_cached("SELECT facts FROM file WHERE path = ? AND facts IS NOT NULL")?;
+    let mut rows = find.query([path])?;
+    let Some(r) = rows.next()? else {
+        return Ok(BTreeSet::new());
+    };
+    let facts = unpack(r.get_ref(0)?.as_blob().map_err(damaged)?)?;
+    Ok(facts.type_only_sites())
+}
+
 /// Every edge of one file, in source order.
 pub(super) fn edges(db: &Connection, path: &str) -> Result<Vec<StoredEdge>, OpenError> {
     let mut find = db.prepare_cached(
@@ -1466,6 +1590,7 @@ pub(super) fn open_sites(
     in_file: impl Fn(&str) -> bool,
 ) -> Result<First<StoredSite>, OpenError> {
     // SQLite would look through all edges of a file for the few that can reach any subject.
+    let key;
     let (index, condition, name) = match which {
         Open::Named(name) => (
             "INDEXED BY edge_open",
@@ -1473,6 +1598,18 @@ pub(super) fn open_sites(
             name,
         ),
         Open::ForAnySubject => ("INDEXED BY edge_any_subject", "e.open = 2 AND ?1 = ''", ""),
+        Open::Among(None) => ("INDEXED BY edge_for_these", "e.open = 3 AND ?1 = ''", ""),
+        Open::Among(Some(definition)) => {
+            key = definition.0.to_string();
+            (
+                "INDEXED BY edge_for_these",
+                "e.open = 3 AND EXISTS(SELECT 1 FROM candidate c
+                     WHERE (c.file, c.line, c.column, c.kind, c.n)
+                         = (e.file, e.line, e.column, e.kind, e.n)
+                     AND c.target = CAST(?1 AS INTEGER))",
+                key.as_str(),
+            )
+        }
         Open::All => ("", "e.open > 0 AND ?1 = ''", ""),
     };
     let count = match which {

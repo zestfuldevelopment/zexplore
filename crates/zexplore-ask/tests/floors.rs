@@ -10,20 +10,16 @@ use std::path::{Path, PathBuf};
 /// find, and answers that it should call `complete`. The engine changes and not the label or the
 /// floor, so this list only gets shorter. It is empty before the engine is frozen for the accuracy
 /// sample. A wrong reference or a false `complete` never goes on it.
-const KNOWN_FAILURES: [(&str, &str); 3] = [
-    (
-        "typescript-similar-names: references-line-parser",
-        "ZEXP-116",
-    ),
-    ("typescript-star-exports: references-legacy", "ZEXP-116"),
-    ("typescript-star-exports: references-unused", "ZEXP-116"),
-];
+const KNOWN_FAILURES: [(&str, &str); 0] = [];
 
 /// Answers that should be `complete` and are not, while enough others are to meet the floor. One
 /// that becomes `complete` is taken off here too. The floor limits how many can be here.
-const LET_THROUGH: [&str; 1] = [
+const LET_THROUGH: [&str; 2] = [
     // `getattr(legacy, f"parse_{kind}")` keeps it open, though `legacy` does not hold the function.
     "python-similar-names: references-line-parser",
+    // `handlers[name](text)` keeps it open. An object can be changed, unlike a namespace, so what
+    // it holds is not taken as all it can run (ZEXP-156).
+    "typescript-similar-names: references-line-parser",
 ];
 
 struct Folder(PathBuf);

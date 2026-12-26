@@ -160,6 +160,7 @@ impl Engine {
         let not_compared = || Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         let without_index = || Ok((None, empty(need), vec![not_compared()]));
         let mut reader = match Reader::open(&self.index, &self.configuration) {
@@ -289,11 +290,18 @@ impl Engine {
                     // be found after the list of changed files was made.
                     if work.moved.get() {
                         let listed = gaps.iter_mut().find_map(|gap| match gap {
-                            Gap::StaleFiles { list_complete, .. } => Some(list_complete),
+                            Gap::StaleFiles {
+                                list_complete,
+                                total,
+                                ..
+                            } => Some((list_complete, total)),
                             _ => None,
                         });
                         match listed {
-                            Some(list_complete) => *list_complete = false,
+                            Some((list_complete, total)) => {
+                                *list_complete = false;
+                                *total = None;
+                            }
                             None => gaps.insert(0, not_compared()),
                         }
                     }
@@ -301,10 +309,7 @@ impl Engine {
                     // Some causes have no path here, such as a recorded submodule that has no
                     // directory. Nothing is complete if it is not known which files there are.
                     if gaps.is_empty() && snapshot.content_state == ContentState::Unknown {
-                        gaps.push(Gap::StaleFiles {
-                            paths: vec![],
-                            list_complete: false,
-                        });
+                        gaps.push(not_compared());
                     }
                     return Ok((Some(snapshot), answer, gaps));
                 }
@@ -743,9 +748,18 @@ impl Work<'_> {
         // Without Git, a file that is tracked and also ignored is not on the new list.
         let all_listed = self.listing.git_error.is_none();
         let (paths, total) = first(stale.cloned().collect());
-        (total > 0 || !all_listed || self.elsewhere.changed).then_some(Gap::StaleFiles {
-            list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
-            paths,
+        let could_list_all = all_listed && !self.elsewhere.changed;
+        (total > 0 || !could_list_all).then(|| {
+            // Unread paths go under skipped_files, and their bytes were not compared.
+            let count_known = could_list_all
+                && self.listing.content_state != ContentState::Unknown
+                && self.listing.skipped.is_empty()
+                && total == self.changed.len() as u64;
+            Gap::StaleFiles {
+                list_complete: could_list_all && paths.len() as u64 == total,
+                paths,
+                total: count_known.then_some(total),
+            }
         })
     }
 
@@ -818,7 +832,9 @@ impl Work<'_> {
                 held.push(grammar(&subject.path)?.language());
                 escapes |= !self.reads_of_the_globals(subject)?.is_empty();
             }
-            escapes |= self.escapes(subject)? || self.modules_that_offer(subject, None)?.1;
+            // With several subjects, the text search has not accounted for each written place.
+            let unsure = subjects.len() > 1 || !places.is_empty();
+            escapes |= self.escapes(subject, unsure)? || self.modules_that_offer(subject, None)?.1;
         }
         // A module that is loaded by a computed name may be any of them.
         let computed = self.computed_loads(&held)?;
@@ -852,7 +868,21 @@ impl Work<'_> {
             open.extend(self.open_sites(Open::Named("default"), u32::MAX)?.rows);
         }
         open.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
-        open.extend(self.open_sites(Open::ForAnySubject, u32::MAX)?.rows);
+        let mut any = self.open_sites(Open::ForAnySubject, u32::MAX)?.rows;
+        // A call by a computed name that shows all it can run is open to those only. That is
+        // said for functions directly in a module, and each such call stays open to the rest.
+        let mut listed = BTreeMap::new();
+        for subject in subjects {
+            let is_top = subject.kind == SymbolKind::Function
+                && !subject.qualified_name.contains(['.', ':']);
+            let among = Open::Among(is_top.then_some(subject.key));
+            for site in self.open_sites(among, u32::MAX)?.rows {
+                listed.insert((site.path.clone(), site.name.at), site);
+            }
+        }
+        any.extend(listed.into_values());
+        any.sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
+        open.extend(any);
         let mut total = None;
         if escapes || !computed.is_empty() || is_called {
             // This list has the others in it and can be very long. So many rows are enough to
@@ -1011,7 +1041,6 @@ impl Work<'_> {
         let about = Subject::new(self.view, subject)?;
         let wanted = Wanted::new(names);
         let (mut offering, is_passed_on) = self.modules_that_offer(subject, None)?;
-        let escapes = is_passed_on || self.escapes(subject)?;
         // An error ends the question below.
         let has_failed = Cell::new(false);
         let is_sure = || {
@@ -1047,6 +1076,7 @@ impl Work<'_> {
         // Used as a value, the subject can have any name in a file that the resolver takes for one
         // from elsewhere. If not, it is reached there only through a module that offers it.
         // Whether one that is not requested may give it another name. The answer does not name it.
+        let escapes = is_passed_on || self.escapes(subject, !missing.is_empty())?;
         let mut is_outside = false;
         let is_unsure = self.has_unsure_import(&subject.path)?;
         if is_unsure && escapes {
@@ -1322,7 +1352,7 @@ impl Work<'_> {
     /// Whether the symbol is used as a value, so that a call under any name may reach it.
     ///
     /// A use outside the requested scope counts too. It can bring the symbol to a call inside.
-    fn escapes(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
+    fn escapes(&mut self, subject: &StoredDefinition, unsure: bool) -> Result<bool, Stop> {
         use EdgeKind::{Calls, Imports, ReExports};
         let grant = &self.engine.worktree.grant;
         let uses = self.view.references(subject.key)?;
@@ -1331,7 +1361,7 @@ impl Work<'_> {
         };
         Ok(uses.iter().any(as_value)
             || !self.held_by_an_import(subject.key)?.is_empty()
-            || self.is_decorated(subject)?)
+            || self.is_decorated(subject, unsure)?)
     }
 
     /// The imports that bind the symbol where the binding can be had without its name being
@@ -1636,22 +1666,55 @@ impl Work<'_> {
         Ok(places.into_iter().map(|p| (p.path, p.at)).collect())
     }
 
-    /// Whether a decorator or an attribute may have received the symbol. The index does not record
-    /// it, so this looks for its sign between the start of each declaration and the name in it. It
-    /// also takes a sign in a comment there for one, which is cautious.
-    fn is_decorated(&mut self, subject: &StoredDefinition) -> Result<bool, Stop> {
-        let others = subject.declarations.iter();
-        let others = others.map(|d| (d.extent.first, d.at.line));
-        let mut places = vec![(subject.extent.first, subject.name.at.line)];
-        places.extend(others);
-        let lines = self.bytes(&subject.path)?.split(|&b| b == b'\n');
-        let is_sign = |line: &[u8]| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[");
-        let mut signs = (1..).zip(lines).filter(|(_, line)| is_sign(line));
-        Ok(signs.any(|(n, _)| {
-            places
-                .iter()
-                .any(|(first, last)| (*first..=*last).contains(&n))
-        }))
+    /// Whether a decorator or an attribute may have received the symbol.
+    fn is_decorated(&mut self, subject: &StoredDefinition, unsure: bool) -> Result<bool, Stop> {
+        let mut lines = Vec::new();
+        for (number, line) in decorator_lines(subject, self.bytes(&subject.path)?) {
+            let name = line.trim_ascii().strip_prefix(b"@").and_then(|rest| {
+                rest.split(|&byte| byte == b'#')
+                    .next()
+                    .map(<[u8]>::trim_ascii)
+            });
+            if !matches!(name, Some(b"staticmethod" | b"classmethod")) {
+                return Ok(true);
+            }
+            lines.push(number);
+        }
+        if lines.is_empty() {
+            return Ok(false);
+        }
+        // An unaccounted-for place can still keep the method, as in a named getattr read.
+        if unsure
+            || subject.kind != SymbolKind::Method
+            || Grammar::from_path(&subject.path) != Some(Grammar::Python)
+            || !self.changed.is_empty()
+            || self.moved.get()
+            || self.elsewhere.changed
+            || !self.elsewhere.skipped.is_empty()
+            || self.listing.content_state == ContentState::Unknown
+        {
+            return Ok(true);
+        }
+        let proved = self.view.builtin_method_wrappers(&subject.path)?;
+        if !lines.iter().all(|line| proved.contains(line)) {
+            return Ok(true);
+        }
+        // Decorating a containing class may hand its methods on with it.
+        let mut name = subject.qualified_name.as_str();
+        while let Some((container, _)) = name.rsplit_once('.') {
+            let Some(outer) = self.view.definition(&subject.path, container)? else {
+                return Ok(true);
+            };
+            if outer.kind == SymbolKind::Class
+                && decorator_lines(&outer, self.bytes(&subject.path)?)
+                    .next()
+                    .is_some()
+            {
+                return Ok(true);
+            }
+            name = container;
+        }
+        Ok(false)
     }
 
     /// The bytes that were indexed, for the files in scope only (EXP-ISO-001).
@@ -1675,6 +1738,25 @@ impl Work<'_> {
                 .filter(|_| is_whole),
         }
     }
+}
+
+/// Looks for a decorator or attribute in the header of each declaration. A sign in a comment
+/// counts as well, so an unfamiliar header keeps the answer open.
+fn decorator_lines<'a>(
+    subject: &'a StoredDefinition,
+    bytes: &'a [u8],
+) -> impl Iterator<Item = (u32, &'a [u8])> {
+    let others = subject.declarations.iter();
+    let others = others.map(|d| d.extent.first..=d.at.line);
+    let places: Vec<_> = std::iter::once(subject.extent.first..=subject.name.at.line)
+        .chain(others)
+        .collect();
+    let has_sign = |line: &[u8]| line.contains(&b'@') || line.windows(2).any(|two| two == b"#[");
+    (1..)
+        .zip(bytes.split(|&byte| byte == b'\n'))
+        .filter(move |(number, line)| {
+            has_sign(line) && places.iter().any(|place| place.contains(number))
+        })
 }
 
 /// What decides which computed reads can mean a member of a class or an object.

@@ -3,6 +3,157 @@
 use super::records::resolved;
 use super::*;
 
+/// ZEXP-169, EXP-ACC-002 and EXP-COV-002. Each row calls either `load` or `loads`
+/// once, from the statement or method shown. When the key can be that name, the
+/// written method is only a possible target. The parser cannot name the computed
+/// method. In the other rows the call leads to the written method in `a.ts`.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_169_computed_class_members_keep_calls_open() {
+    let mut wrong = Vec::new();
+    for (members, caller, subject, from, open) in [
+        ("static [key]() {}", "B.load();", "load", "", true),
+        (
+            "static [key]() {}",
+            "class C extends B {}\nC.load();",
+            "load",
+            "",
+            true,
+        ),
+        (
+            "static [key]() {}",
+            "class C extends B { static go() { super.load(); } }",
+            "load",
+            "C.go",
+            true,
+        ),
+        (
+            "[key]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            true,
+        ),
+        (
+            "[key]() {}",
+            "class C extends B { go() { super['loads'](); } }",
+            "loads",
+            "C.go",
+            true,
+        ),
+        ("[key]() {}", "new B().loads();", "loads", "", true),
+        ("[key]() {}", "B.load();", "load", "", false),
+        (
+            "static [key]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        (
+            "static [Symbol.iterator]() {}",
+            "B.load();",
+            "load",
+            "",
+            false,
+        ),
+        (
+            "[Symbol.iterator]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        ("static ['other']() {}", "B.load();", "load", "", false),
+        (
+            "['other']() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        (
+            "",
+            "class C extends B { [key]() {} go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+    ] {
+        let a = "export class A { static load() {} loads() {} }\n";
+        let b = format!(
+            "import {{ A }} from './a';\nconst key = process.env.ZEXP_FIXTURE_KEY;\n\
+             class B extends A {{ {members} }}\n{caller}\n"
+        );
+        let project = resolved("computed-class-member", &[("a.ts", a), ("b.ts", &b)]);
+        let result = project.ask(in_file(subject, "a.ts"));
+        let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+            panic!("expected references");
+        };
+        let calls: Vec<_> = sites
+            .iter()
+            .filter(|s| s.kind == EdgeKind::Calls)
+            .map(|s| (s.citation.path.as_str(), s.from.as_str(), s.evidence.class))
+            .collect();
+        let expected = if open {
+            (
+                Status::Partial,
+                vec![("b.ts", from, EvidenceClass::Inferred)],
+            )
+        } else {
+            (
+                Status::Complete,
+                vec![("b.ts", from, EvidenceClass::Syntactic)],
+            )
+        };
+        if (result.status, &calls) != (expected.0, &expected.1) {
+            wrong.push(format!(
+                "{members}; {caller}: {:?} {calls:?} {:?}",
+                result.status,
+                codes(&result)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The written member may be in the same class as the computed member. Both
+/// `B.load()` and the `super.load()` in `C.go` can call either member.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_169_the_written_member_can_be_in_the_same_class() {
+    let project = resolved(
+        "computed-own-class-member",
+        &[
+            (
+                "a.ts",
+                "export class B { static load() {} static [process.env.ZEXP_FIXTURE_KEY]() {} static loads() {} }\n",
+            ),
+            (
+                "b.ts",
+                "import { B } from './a';\nB.load();\nclass C extends B { static go() { super.load(); } }\n",
+            ),
+        ],
+    );
+    let result = project.ask(in_file("load", "a.ts"));
+    let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+        panic!("expected references");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .filter(|s| s.kind == EdgeKind::Calls)
+        .map(|s| (s.citation.path.as_str(), s.from.as_str(), s.evidence.class))
+        .collect();
+    assert_eq!(
+        (result.status, calls),
+        (
+            Status::Partial,
+            vec![
+                ("b.ts", "", EvidenceClass::Inferred),
+                ("b.ts", "C.go", EvidenceClass::Inferred),
+            ]
+        )
+    );
+}
+
 /// `load` and `save` are similarly named, and nobody writes `load` but its class. `run` calls what
 /// it is given.
 const TYPESCRIPT: (&str, &str) = (
@@ -2630,4 +2781,257 @@ fn exp_cov_002_nothing_between_hides_a_picked_call() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// ZEXP-182. A written `load` is a possible target of `this.load()`. An
+/// unknown key may replace it and must keep the reference answer open.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
+    let mut wrong = Vec::new();
+    let prelude = "const key = process.env.ZEXP_FIXTURE_KEY;\n\
+                   const fixed = 'other';\n\
+                   const Flags = { Other: 'other' } as const;\n\
+                   enum Keys { Other = 'other' }\n\
+                   enum Numeric { First, Next }\n";
+    for (prefix, opposite) in [("", "static "), ("static ", "")] {
+        let load = format!("{prefix}load() {{}} {prefix}loads() {{}}");
+        let go = format!("{prefix}go() {{ this.load(); }}");
+        let mut ask = |label: &str, classes: String, open: bool| {
+            let source = format!("{prelude}{classes}\n");
+            let project = resolved("computed-this-call", &[("a.ts", &source)]);
+            let result = project.ask(in_file("load", "a.ts"));
+            let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+                panic!("expected references: {prefix}{label}");
+            };
+            let calls: Vec<_> = sites
+                .iter()
+                .filter(|s| s.kind == EdgeKind::Calls)
+                .map(|s| s.evidence.class)
+                .collect();
+            let (status, class) = if open {
+                (Status::Partial, EvidenceClass::Inferred)
+            } else {
+                (Status::Complete, EvidenceClass::Syntactic)
+            };
+            let reasons = codes(&result);
+            if result.status != status
+                || calls != [class]
+                || open && !reasons.iter().any(|code| code == "unresolved_sites")
+            {
+                wrong.push(format!(
+                    "{prefix}{label}: {:?} {calls:?} {reasons:?}",
+                    result.status
+                ));
+            }
+        };
+        for member in [
+            "[key]() {}",
+            "[key] = () => {};",
+            "get [key]() { return () => {}; }",
+        ] {
+            let computed = format!("{prefix}{member}");
+            for (label, classes) in [
+                ("after", format!("class A {{ {load} {computed} {go} }}")),
+                ("before", format!("class A {{ {computed} {load} {go} }}")),
+                (
+                    "computed in the caller's subclass",
+                    format!("class A {{ {load} }} class B extends A {{ {computed} {go} }}"),
+                ),
+                (
+                    "computed in the inherited owner",
+                    format!("class A {{ {load} {computed} }} class B extends A {{ {go} }}"),
+                ),
+                (
+                    "base caller with a computed member below",
+                    format!("class A {{ {load} {go} }} class B extends A {{ {computed} }}"),
+                ),
+            ] {
+                ask(&format!("{member} {label}"), classes, true);
+            }
+        }
+        for (label, body) in [
+            ("arrow", "const run = () => this.load(); run();"),
+            ("callback", "[0].map(() => this.load());"),
+        ] {
+            ask(
+                label,
+                format!("class A {{ {load} {prefix}[key]() {{}} {prefix}go() {{ {body} }} }}"),
+                true,
+            );
+        }
+        for (key, declaration) in [
+            ("'other'", ""),
+            ("Symbol.iterator", ""),
+            ("fixed", ""),
+            ("Keys.Other", ""),
+            ("Numeric.Next", ""),
+            ("Flags.Other", ""),
+            ("Declared", "declare const Declared = 'other';"),
+            ("Ambient.Other", "declare enum Ambient { Other = 'other' }"),
+            ("N.Other", "declare namespace N { const Other = 'other'; }"),
+        ] {
+            ask(
+                key,
+                format!("{declaration}\nclass A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                false,
+            );
+        }
+        for (key, declaration) in [
+            ("matching", "const matching = 'load';"),
+            ("Matching.Load", "enum Matching { Load = 'load' }"),
+            ("Ambient.Key", "declare enum Ambient { Key }"),
+            ("Ambient.Key", "declare const enum Ambient { Key }"),
+            (
+                "N.Ambient.Key",
+                "declare namespace N { enum Ambient { Key } }",
+            ),
+            ("Flags.Other", "Flags.Other = key as any;"),
+        ] {
+            ask(
+                key,
+                format!("{declaration}\nclass A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                true,
+            );
+        }
+        if prefix.is_empty() {
+            ask(
+                "base field shadows a nearer method",
+                format!("class A {{ [key] = () => {{}}; }} class B extends A {{ {load} {go} }}"),
+                true,
+            );
+        }
+        ask(
+            "opposite side",
+            format!("class A {{ {load} {opposite}[key]() {{}} {go} }}"),
+            false,
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_enum_keys_in_declaration_files_remain_open() {
+    let source = "import { Keys } from './keys';\n\
+        class A { load() {} loads() {} [Keys.Dynamic]() {} go() { this.load(); } }";
+    let project = resolved(
+        "computed-enum-declaration",
+        &[
+            ("keys.d.ts", "export enum Keys { Dynamic }"),
+            ("a.ts", source),
+        ],
+    );
+    let result = project.ask(in_file("load", "a.ts"));
+    let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+        panic!("expected references");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .filter(|s| s.kind == EdgeKind::Calls)
+        .map(|s| s.evidence.class)
+        .collect();
+    assert_eq!(
+        (result.status, calls.as_slice()),
+        (Status::Partial, &[EvidenceClass::Inferred][..])
+    );
+    assert!(codes(&result).iter().any(|code| code == "unresolved_sites"));
+}
+
+/// ZEXP-187. The runtime value of an uninitialized ambient enum member can
+/// spell `load`. `loads` is a distinct method, and the read can also name it.
+#[test]
+fn exp_cov_002_exp_cov_003_zexp_187_reads_using_implicit_enum_keys() {
+    for (declaration, key, expected) in [
+        ("declare enum E { A }", "E.A", Status::Partial),
+        ("declare const enum E { A }", "E.A", Status::Partial),
+        (
+            "declare namespace N { enum E { A } }",
+            "N.E.A",
+            Status::Partial,
+        ),
+        ("enum E { A, B }", "E.B", Status::Complete),
+        ("const enum E { A }", "E.A", Status::Complete),
+        ("declare enum E { A = 'other' }", "E.A", Status::Complete),
+        ("declare const key = 'other';", "key", Status::Complete),
+        (
+            "declare namespace N { const key = 'other'; }",
+            "N.key",
+            Status::Complete,
+        ),
+    ] {
+        let source = format!(
+            "{declaration}\n\
+            const o = {{ load() {{ return 1; }}, loads() {{ return 2; }} }};\n\
+            export const selected = o[{key}];"
+        );
+        let project = resolved("computed-ambient-enum-read", &[("a.ts", &source)]);
+        let result = project.ask(in_file("load", "a.ts"));
+        assert_eq!(result.status, expected, "{declaration}");
+        assert_eq!(
+            codes(&result).iter().any(|code| code == "computed_member"),
+            expected == Status::Partial,
+            "{declaration}"
+        );
+    }
+    let source = "import { Keys } from 'keys';\n\
+        const o = { load() { return 1; }, loads() { return 2; } };\n\
+        export const selected = o[Keys.Dynamic];";
+    for (path, expected) in [
+        ("keys.d.ts", Status::Partial),
+        ("keys.d.mts", Status::Partial),
+        ("keys.d.cts", Status::Partial),
+        ("keys.ts", Status::Complete),
+    ] {
+        let config = format!(r#"{{"compilerOptions":{{"paths":{{"keys":["./{path}"]}}}}}}"#);
+        let project = resolved(
+            "computed-ambient-enum-declaration-read",
+            &[
+                ("tsconfig.json", &config),
+                (path, "export enum Keys { Dynamic }"),
+                ("a.ts", source),
+            ],
+        );
+        let result = project.ask(in_file("load", "a.ts"));
+        assert_eq!(result.status, expected, "{path}");
+        assert_eq!(
+            codes(&result).iter().any(|code| code == "computed_member"),
+            expected == Status::Partial,
+            "{path}"
+        );
+    }
+}
+
+/// A written field or getter can supply a function. A matching computed
+/// member can replace what is read, and the call of that value stays open.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_this_reads_before_calling_a_value() {
+    let mut wrong = Vec::new();
+    for prefix in ["", "static "] {
+        for (written, computed) in [
+            ("load = () => {};", "[key] = () => {};"),
+            ("get load() { return () => {}; }", "[key]() {}"),
+        ] {
+            let source = format!(
+                "const key = process.env.ZEXP_FIXTURE_KEY;\n\
+                 class A {{ {prefix}{written} {prefix}loads() {{}}\n\
+                 {prefix}{computed} {prefix}go() {{ this.load(); }} }}\n"
+            );
+            let project = resolved("computed-this-value", &[("a.ts", &source)]);
+            let result = project.ask(in_file("load", "a.ts"));
+            let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+                panic!("expected references: {prefix}{written}");
+            };
+            let refs: Vec<_> = sites.iter().map(|s| (s.kind, s.evidence.class)).collect();
+            let reasons = codes(&result);
+            if result.status != Status::Partial
+                || refs != [(EdgeKind::References, EvidenceClass::Inferred)]
+                || !reasons.iter().any(|code| code == "unresolved_sites")
+            {
+                wrong.push(format!(
+                    "{prefix}{written}: {:?} {refs:?} {reasons:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
