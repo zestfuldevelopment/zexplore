@@ -265,6 +265,7 @@ impl Engine {
             modules: OnceCell::new(),
             outside: OnceCell::new(),
             offering: BTreeMap::new(),
+            moved: Cell::new(false),
             limits: &accepted.limits,
             started,
         };
@@ -283,6 +284,19 @@ impl Engine {
             };
             match answered {
                 Ok((answer, mut gaps)) => {
+                    // A file was found changed after the comparison, so others may have changed
+                    // too, and nothing compares them again. This comes last, because a change can
+                    // be found after the list of changed files was made.
+                    if work.moved.get() {
+                        let listed = gaps.iter_mut().find_map(|gap| match gap {
+                            Gap::StaleFiles { list_complete, .. } => Some(list_complete),
+                            _ => None,
+                        });
+                        match listed {
+                            Some(list_complete) => *list_complete = false,
+                            None => gaps.insert(0, not_compared()),
+                        }
+                    }
                     let snapshot = work.snapshot();
                     // Some causes have no path here, such as a recorded submodule that has no
                     // directory. Nothing is complete if it is not known which files there are.
@@ -296,6 +310,7 @@ impl Engine {
                 }
                 Err(Stop::Failed(failed)) => return Err(failed),
                 Err(Stop::Changed(path)) => {
+                    work.moved.set(true);
                     let text = format!("{path} was cited after it changed");
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
@@ -414,6 +429,8 @@ struct Work<'a> {
     outside: OnceCell<Vec<OutsideImport>>,
     /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
     offering: BTreeMap<(DefinitionKey, Option<String>), (Offering, bool)>,
+    /// Whether a file was found changed after the files were compared with the index.
+    moved: Cell<bool>,
     limits: &'a Limits,
     started: Instant,
 }
@@ -594,8 +611,18 @@ impl Work<'_> {
             || is_late(wall_ms, started),
             look,
         );
+        self.note_changes(&looked);
         let paths = files.into_iter().map(|(path, _)| path);
         paths.zip(looked).collect()
+    }
+
+    fn note_changes<T>(&self, looked: &[Looked<T>]) {
+        if looked
+            .iter()
+            .any(|looked| matches!(looked, Looked::Changed))
+        {
+            self.moved.set(true);
+        }
     }
 
     fn most_results(&self) -> usize {
@@ -904,6 +931,7 @@ impl Work<'_> {
                             outside = self.engine.worktree.bytes(&path, sha256);
                             // One that changed meanwhile may export it now.
                             let Some(bytes) = &outside else {
+                                self.moved.set(true);
                                 return Ok(true);
                             };
                             bytes
@@ -1110,6 +1138,7 @@ impl Work<'_> {
                 }
             },
         );
+        self.note_changes(&looked);
         for ((path, _), looked) in files.iter().zip(looked) {
             let places = match looked {
                 Looked::At(Some(Ok(places))) => places,

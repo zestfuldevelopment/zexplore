@@ -627,9 +627,67 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
     assert_eq!((subjects.len(), sites.len()), (1, 0));
     let stale = Gap::StaleFiles {
         paths: vec!["main.py".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps, [stale]);
+}
+
+/// EXP-FRESH-004: a file that is found to have changed after the comparison leaves the list of
+/// changed files incomplete, because the others are not compared again. Here it is found where it is
+/// cited, where a text search reads it, and where it is searched for a name.
+#[test]
+fn exp_fresh_004_a_change_found_during_the_query_leaves_the_list_incomplete() {
+    for (question, changed) in [
+        (definitions("parse_config"), "legacy.py"),
+        (search("parse_config"), "main.py"),
+        (in_file("parse_config", "config.py"), "main.py"),
+    ] {
+        let project = two_parsers("late");
+        let request = project.accepted(question.clone());
+        let edit = || project.write(changed, "\n");
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().unwrap();
+        let stale = Gap::StaleFiles {
+            paths: vec![changed.into()],
+            list_complete: false,
+        };
+        assert!(gaps.contains(&stale), "{question}: {gaps:?}");
+    }
+}
+
+/// EXP-FRESH-004, EXP-ISO-001: the same for a file that the request leaves out. It is read to see
+/// whether it exports the subject by default, or, with one symbol of the name, whether it may give
+/// the subject another one. It is not named, and the answer is not complete.
+#[test]
+fn exp_fresh_004_a_change_found_outside_the_requested_scope_is_counted() {
+    let load = "export function load() {}\n";
+    let by_default = "import { load } from \"../app/a\";\nexport default load;\n";
+    let other = "export const x = 1;\n";
+    let cases: [&[(&str, &str)]; 2] = [
+        // With two symbols of the name, nothing but the question of the default export reads it.
+        &[
+            ("app/a.ts", load),
+            ("app/b.ts", load),
+            ("lib/d.ts", by_default),
+        ],
+        &[("app/a.ts", load), ("lib/d.ts", other)],
+    ];
+    for (n, files) in cases.into_iter().enumerate() {
+        let project = records::resolved(&format!("late-outside-{n}"), files);
+        let question = with(references("load"), "scope", json!(["app"]));
+        let before = project.ask(question.clone());
+        assert!(!codes(&before).contains(&"stale_files".into()), "{n}");
+        let request = project.accepted(question);
+        let edit = || project.write("lib/d.ts", "export {};\n");
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().unwrap();
+        let stale = Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
+        };
+        assert!(gaps.contains(&stale), "{n}: {gaps:?}");
+        assert!(!format!("{gaps:?}").contains("lib"), "{n}: {gaps:?}");
+    }
 }
 
 /// EXP-FRESH-004, EXP-COV-002: a file passes the subject's module on, by a path that the resolver
@@ -667,7 +725,7 @@ fn exp_fresh_004_a_file_that_passes_a_module_on_and_changes_during_the_query_cou
         if bridge.starts_with("app") {
             let stale = Gap::StaleFiles {
                 paths: vec![bridge.into()],
-                list_complete: true,
+                list_complete: false,
             };
             assert!(gaps.contains(&stale), "{gaps:?}");
         } else {
@@ -2471,9 +2529,10 @@ fn exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation() {
         .map(|s| (s.citation.path.as_str(), s.at.line))
         .collect();
     assert_eq!(found, [("same.py", 1), ("same.py", 2)]);
+    // `added.py` is new since the comparison and is not named, so the list is not complete.
     let stale = Gap::StaleFiles {
         paths: vec!["moved.py".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps_found, [stale]);
 
