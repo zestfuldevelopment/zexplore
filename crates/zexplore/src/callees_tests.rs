@@ -921,3 +921,126 @@ fn exp_fresh_004_replaced_constructor_follows_updates_and_the_grant() {
     p.force_a_grant_on_a_wider_index(Scope::paths(&["shape.py"]).unwrap());
     check(&p, Status::Complete);
 }
+
+/// EXP-ACC-003, EXP-COV-002. make calls target by name, never target_line.
+/// The wrapper runs inner and helper, which the written edges cannot reach.
+#[test]
+fn exp_cov_002_decorated_function_is_open_only_when_expanded() {
+    let p = resolved(
+        "decorated-target",
+        &[(
+            "a.py",
+            concat!(
+                "def helper(): pass\ndef wrap(fn):\n    def inner():\n",
+                "        helper()\n        return fn()\n    return inner\n",
+                "@wrap\ndef target(): pass\ndef make(): return target()\ndef target_line(): pass\n"
+            ),
+        )],
+    );
+    let direct = outgoing(&p, references("make"), 1);
+    assert_eq!(direct.status, Status::Complete);
+    assert_eq!(hits(&direct).len(), 1);
+    assert_eq!(id(&hits(&direct)[0].symbol), "a.py#target");
+    assert_eq!(hits(&direct)[0].certainty, Certainty::Certain);
+    for (name, depth) in [("make", 2), ("target", 1)] {
+        let r = outgoing(&p, references(name), depth);
+        assert_eq!(r.status, Status::Partial, "{name} {:?}", gaps(&r));
+        assert!(
+            gaps(&r)
+                .iter()
+                .any(|g| matches!(g, Gap::UnresolvedSites {sites,..}
+            if sites.iter().any(|s| s.at == Position {line:7,column:1})))
+        );
+    }
+    assert_eq!(
+        outgoing(&p, references("target_line"), 1).status,
+        Status::Complete
+    );
+}
+
+#[test]
+fn exp_cov_002_decorated_methods_and_classes() {
+    for (path, src, line, column) in [
+        (
+            "a.py",
+            "@wrap\nclass Shape:\n    def size(self): pass\n",
+            1,
+            1,
+        ),
+        (
+            "a.py",
+            "class Shape:\n    @missing\n    def size(self): pass\n",
+            2,
+            5,
+        ),
+        (
+            "a.py",
+            "from vendor import retry\ndef helper(): pass\n@retry(on_error=helper)\ndef size(): pass\n",
+            3,
+            1,
+        ),
+        (
+            "a.py",
+            "def property(f): return f\nclass Shape:\n    @property\n    def size(self): pass\n",
+            3,
+            5,
+        ),
+        ("a.ts", "class Shape {\n  @wrap\n  size() {}\n}\n", 2, 3),
+        (
+            "a.ts",
+            "class Shape {\n  @wrap get size() { return 1 }\n}\n",
+            2,
+            3,
+        ),
+        (
+            "a.ts",
+            "@wrap\nexport class Shape {\n  size() {}\n}\n",
+            1,
+            1,
+        ),
+    ] {
+        let p = resolved("decorated-method", &[(path, src)]);
+        let r = outgoing(&p, references("size"), 1);
+        assert_eq!(r.status, Status::Partial, "{src} {:?}", gaps(&r));
+        assert!(
+            gaps(&r)
+                .iter()
+                .any(|g| matches!(g, Gap::UnresolvedSites {sites,..}
+            if sites.iter().any(|s| s.at == Position {line,column}))),
+            "{src} {:?}",
+            gaps(&r)
+        );
+    }
+}
+
+#[test]
+fn exp_cov_002_decorated_proven_wrappers() {
+    for src in [
+        "from functools import lru_cache\n@lru_cache\ndef size(): pass\n",
+        "from functools import lru_cache\n@lru_cache()\ndef size(): pass\n",
+        "from functools import lru_cache\n@lru_cache(maxsize=20)\ndef size(): pass\n",
+        "class Shape:\n    @classmethod\n    def size(cls): pass\n",
+        "class Shape:\n    @staticmethod\n    def size(): pass\n",
+        "class Shape:\n    @property\n    def size(self): pass\n    @size.setter\n    def size(self, x): pass\n",
+    ] {
+        let p = resolved("proven-method", &[("a.py", src)]);
+        let r = outgoing(&p, references("size"), 1);
+        assert_eq!(r.status, Status::Complete, "{src} {:?}", gaps(&r));
+    }
+}
+
+/// EXP-COV-002. A comment between TypeScript overloads cannot decorate a function.
+#[test]
+fn exp_cov_002_ordinary_overloaded_function_has_no_decorator() {
+    let p = resolved(
+        "ordinary-overload",
+        &[(
+            "a.ts",
+            concat!(
+                "export function size(x: number): number;\n",
+                "// @internal\nexport function size(x: number) { return x }\n"
+            ),
+        )],
+    );
+    assert_eq!(outgoing(&p, references("size"), 1).status, Status::Complete);
+}

@@ -1144,6 +1144,24 @@ pub(super) fn methods_in(
     )
 }
 
+pub(super) fn external_call(db: &Connection, path: &str, at: Position) -> Result<bool, OpenError> {
+    let mut find = db.prepare_cached(
+        "SELECT count(*) = 1 AND coalesce(min(e.outcome = ? AND e.open = 0), 0)
+         FROM edge e WHERE e.file = (SELECT id FROM file WHERE path = ?)
+           AND e.line = ? AND e.column = ? AND e.kind = ?",
+    )?;
+    Ok(find.query_row(
+        params![
+            EXTERNAL,
+            path,
+            at.line,
+            at.column,
+            number(&KINDS, EdgeKind::Calls)
+        ],
+        |r| r.get(0),
+    )?)
+}
+
 pub(super) fn external_dataclass(
     db: &Connection,
     class: &StoredDefinition,

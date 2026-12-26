@@ -26,6 +26,8 @@ struct Walk {
     hits: BTreeMap<Target, CallHit>,
     values: Vec<Reference<Target>>,
     open: Vec<TextMatch>,
+    // Byte ranges of lines containing an @, collected once per expanded file.
+    decorator_lines: BTreeMap<String, BTreeMap<u32, std::ops::Range<usize>>>,
     constructor_writes: BTreeMap<Language, bool>,
     gaps: Vec<Gap>,
     /// Count each call once even when several candidates cross the boundary.
