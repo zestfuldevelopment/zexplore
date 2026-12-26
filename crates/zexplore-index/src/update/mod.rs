@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
-use zexplore_syntax::facts::FileFacts;
+use zexplore_syntax::facts::{FileFacts, Language};
 use zexplore_syntax::lang::{Grammar, extract_all};
 use zexplore_syntax::resolve::{Project, resolve};
 
@@ -380,8 +380,12 @@ impl Updater {
                 update.put_check_record(path, &records[path])?;
             }
             for (path, resolved) in &resolved {
-                let is_new = update.put_edges(path, files.facts[path], &resolved.edges)?;
+                let facts = files.facts[path];
+                let is_new = update.put_edges(path, facts, &resolved.edges)?;
                 let has_new_folders = update.put_folders(path, &resolved.folders)?;
+                if facts.language == Language::Python {
+                    update.put_builtin_method_wrappers(path, &resolved.builtin_method_wrappers)?;
+                }
                 updated.files_with_new_edges += usize::from(is_new || has_new_folders);
             }
             Ok(())

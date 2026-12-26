@@ -55,6 +55,28 @@ fn names(f: &FileFacts) -> Vec<&str> {
 }
 
 #[test]
+fn zexp_187_exp_cov_002_implicit_enum_keys_need_a_runtime_declaration() {
+    let source = "enum Local { First }\n\
+        declare enum Direct { Second }\n\
+        declare namespace N { enum Nested { Third } }\n\
+        declare module 'host' { enum InModule { Fourth } }\n\
+        declare global { enum Global { Fifth } }\n\
+        const enum LocalConst { Sixth }\n\
+        declare const enum ExternalConst { Seventh }";
+    let facts = facts(Grammar::TypeScript, source);
+    let implicit: Vec<_> = facts
+        .computed
+        .implicit_enum_numbers("source.ts")
+        .iter()
+        .map(|at| at.line)
+        .collect();
+    assert_eq!(implicit, [1, 6]);
+    for file in ["source.d.ts", "source.d.mts", "source.d.cts"] {
+        assert!(facts.computed.implicit_enum_numbers(file).is_empty());
+    }
+}
+
+#[test]
 fn exp_acc_001_every_labelled_definition_is_found_where_it_is_labelled() {
     let mut checked = 0;
     let mut beyond_syntax = Vec::new();
@@ -878,5 +900,165 @@ fn a_local_keeps_the_name_of_its_type_apart_from_the_arguments() {
                 })
         });
         assert_eq!(found, Some((Some(name), full)), "{written:?}");
+    }
+}
+
+/// EXP-ACC-003, EXP-COV-002. These declarations have no callers. The type
+/// annotation on line 4 cannot pass a value. The query on line 5 reads a
+/// value name. On line 6 only the first ParseMode is in a type position.
+#[test]
+fn exp_acc_003_type_only_is_proved_at_the_use() {
+    let ts = "class Parser {}\n\
+              function parse() {}\n\
+              enum ParseMode { Fast }\n\
+              let parser: Parser;\n\
+              type Callback = typeof parse;\n\
+              let mode: ParseMode = ParseMode.Fast;\n\
+              const saved = parse;\n";
+    for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+        let f = facts(grammar, ts);
+        assert_eq!(f.gaps, Default::default());
+        let types = f.type_only_sites();
+        let places: Vec<_> = f
+            .sites
+            .iter()
+            .filter(|s| matches!(s.name.text.as_str(), "Parser" | "parse" | "ParseMode"))
+            .map(|s| (s.name.at.line, s.name.at.column, types.contains(&s.name.at)))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (4, 13, true),
+                (5, 24, false),
+                (6, 11, true),
+                (6, 23, false),
+                (7, 15, false)
+            ]
+        );
+    }
+}
+
+/// EXP-COV-002. A namespace prefix, a runtime base class and a computed
+/// property in a type must not be excused by the surrounding type syntax.
+#[test]
+fn exp_cov_002_type_context_is_not_enough() {
+    let ts = "namespace API { export class Parser {} }\n\
+              type Alias = API.Parser;\n\
+              class Runtime extends API.Parser {}\n\
+              type Factory = typeof API.Parser;\n\
+              type Fields = { [key]: string };\n";
+    let f = facts(Grammar::TypeScript, ts);
+    assert_eq!(f.gaps, Default::default());
+    let types = f.type_only_sites();
+    let at = zexplore_syntax::facts::Position {
+        line: 2,
+        column: 18,
+    };
+    assert_eq!(types, [at].into());
+    let broken = facts(Grammar::TypeScript, &format!("{ts}type Broken = ("));
+    assert!(broken.gaps.parse_errors > 0);
+    assert!(broken.type_only_sites().is_empty());
+    let py = facts(Grammar::Python, "def f(arg: Parser): pass\n");
+    assert!(py.type_only_sites().is_empty());
+}
+
+/// EXP-ACC-003, EXP-COV-002. With tsc 5.9.3 --experimentalDecorators
+/// --emitDecoratorMetadata, design:type, design:paramtypes and
+/// design:returntype can name Parser at runtime. Keep the whole annotation
+/// open even when tsc emits only Box or Object. Local types are erased.
+#[test]
+fn exp_cov_002_decorator_metadata_can_take_a_value_from_an_annotation() {
+    let source = r#"declare function inject(...args: any[]): any;
+class Parser {}
+class Box<T> {}
+@inject()
+export class Service implements Parser {
+    @inject() prop!: Parser;
+    constructor(private p: Parser) {}
+    @inject() run(a: Parser): Parser {
+        interface Shape { prop: Parser }
+        type Item = Parser;
+        let local: Parser = a;
+        return local;
+    }
+    @inject() get item(): Parser { return this.p }
+    set item(p: Parser) { this.p = p; }
+    @inject() nested!: Box<Parser>;
+    @inject() union!: Parser | string;
+}
+"#;
+    for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+        for decorated in [true, false] {
+            let ts = if decorated {
+                source.to_owned()
+            } else {
+                source.replace("@inject()", "")
+            };
+            let f = facts(grammar, &ts);
+            assert_eq!(f.gaps, Default::default());
+            let types = f.type_only_sites();
+            let places: Vec<_> = f
+                .sites
+                .iter()
+                .filter(|s| s.name.text == "Parser")
+                .map(|s| (s.name.at.line, types.contains(&s.name.at)))
+                .collect();
+            let member = !decorated;
+            assert_eq!(
+                places,
+                [
+                    (5, true),
+                    (6, member),
+                    (7, member),
+                    (8, member),
+                    (8, member),
+                    (9, true),
+                    (10, true),
+                    (11, true),
+                    (14, member),
+                    (15, member),
+                    (16, member),
+                    (17, member)
+                ]
+            );
+        }
+    }
+}
+
+/// One decorator anywhere on the class suffices, even on a later member.
+/// Legacy tsc rejects decorators in class expressions (TS1206). Treat
+/// their annotations with the same caution when the grammar accepts them.
+#[test]
+fn exp_cov_002_one_decorator_affects_just_its_class() {
+    for class in [
+        "@inject() class A { p!: Parser; constructor(a: Parser) {} }",
+        "@inject() export class A { p!: Parser; constructor(a: Parser) {} }",
+        "class A { p!: Parser; @inject() q!: Parser; }",
+        "class A { p!: Parser; @inject() get q(): Parser { return this.p } }",
+        "class A { p!: Parser; @inject() m(a: Parser) {} }",
+        "class A { p!: Parser; m(@inject() a: Parser) {} }",
+        "class A { p!: Parser; constructor(@inject() a: Parser) {} }",
+        "const A = class { @inject() p!: Parser; q!: Parser; };",
+        "@inject() export default class { p!: Parser; constructor(a: Parser) {} }",
+    ] {
+        let twin = class
+            .replace("@inject()", "")
+            .replace(" A ", " B ")
+            .replace("export default class", "class B");
+        let ts = format!(
+            "declare function inject(...args: any[]): any;\nclass Parser {{}}\n{class}\n{twin}"
+        );
+        for grammar in [Grammar::TypeScript, Grammar::Tsx] {
+            let f = facts(grammar, &ts);
+            assert_eq!(f.gaps, Default::default(), "{class}");
+            let types = f.type_only_sites();
+            let uses: Vec<_> = f
+                .sites
+                .iter()
+                .filter(|s| s.name.text == "Parser")
+                .map(|s| types.contains(&s.name.at))
+                .collect();
+            assert_eq!(uses, [false, false, true, true], "{class}");
+        }
     }
 }

@@ -632,6 +632,25 @@
       }
     },
     {
+      "id": "callers-current-two",
+      "operation": "callers",
+      "subject": "app/config.py#parse_config",
+      "depth": 2,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/registry.py#traced.wrapper", "depth": 1, "certainty": "possible"},
+          {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "app/loader.py#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": ["e20"]
+      },
+      "note": "At depth two the cycle reaches the subject and the two branches reach start once."
+    },
+    {
       "id": "callers-current-deep",
       "operation": "callers",
       "subject": "app/config.py#parse_config",
@@ -710,6 +729,230 @@
       "operation": "references",
       "subject": "app/config.py#parse_config_line",
       "expected": {"completeness": "complete", "results": [{"edge": "e6"}], "blockers": []}
+    },
+    {
+      "id": "callees-current", "operation": "callees",
+      "subject": "app/config.py#parse_config", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-current-2", "operation": "callees",
+      "subject": "app/config.py#parse_config", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"}
+      ]},
+      "note": "Following include returns to the starting parser at depth two. The identically named legacy parser is unreachable."
+    },
+    {
+      "id": "callees-current-3", "operation": "callees",
+      "subject": "app/config.py#parse_config", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include", "operation": "callees",
+      "subject": "app/config.py#include", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include-2", "operation": "callees",
+      "subject": "app/config.py#include", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-include-3", "operation": "callees",
+      "subject": "app/config.py#include", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load", "operation": "callees",
+      "subject": "app/loader.py#load", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load-2", "operation": "callees",
+      "subject": "app/loader.py#load", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load-3", "operation": "callees",
+      "subject": "app/loader.py#load", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload", "operation": "callees",
+      "subject": "app/loader.py#reload", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload-2", "operation": "callees",
+      "subject": "app/loader.py#reload", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-reload-3", "operation": "callees",
+      "subject": "app/loader.py#reload", "depth": 3,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-start-1", "operation": "callees",
+      "subject": "app/loader.py#start", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-start-2", "operation": "callees",
+      "subject": "app/loader.py#start", "depth": 2,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-check", "operation": "callees",
+      "subject": "app/legacy.py#check", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/legacy.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-migrate", "operation": "callees",
+      "subject": "app/loader.py#migrate", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/legacy.py#parse_config", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-unused", "operation": "callees",
+      "subject": "app/config.py#unused_config", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []}
+    },
+    {
+      "id": "callees-current-module", "operation": "callees",
+      "subject": "app/config.py#", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/registry.py#traced", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Applying @traced belongs to the module that defines parse_config."
+    },
+    {
+      "id": "callees-legacy-module", "operation": "callees",
+      "subject": "app/legacy.py#", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/registry.py#traced", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-traced", "operation": "callees",
+      "subject": "app/registry.py#traced", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "The wrapper body belongs to its own symbol. The decorator factory comes from functools."
+    },
+    {
+      "id": "callees-kind", "operation": "callees",
+      "subject": "app/loader.py#load_by_kind", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e19"], "results": [
+        {"symbol": "app/legacy.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/legacy.py#parse_yaml", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-wrapper", "operation": "callees",
+      "subject": "app/registry.py#traced.wrapper", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/legacy.py#parse_yaml", "depth": 1, "certainty": "possible"}
+      ]},
+      "note": "The nested function owns the call through its parameter. Either decorated function can run."
+    },
+    {
+      "id": "callees-wrapper-2", "operation": "callees",
+      "subject": "app/registry.py#traced.wrapper", "depth": 2,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/legacy.py#parse_yaml", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-wrapper-3", "operation": "callees",
+      "subject": "app/registry.py#traced.wrapper", "depth": 3,
+      "expected": {"completeness": "partial", "blockers": ["e20"], "results": [
+        {"symbol": "app/config.py#parse_config", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/legacy.py#parse_yaml", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/config.py#include", "depth": 2, "certainty": "possible"},
+        {"symbol": "app/config.py#parse_config_line", "depth": 2, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-read-any", "operation": "callees",
+      "subject": "app/source.py#read_any", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e22"], "results": [
+        {"symbol": "app/source.py#FileSource.read", "depth": 1, "certainty": "possible"},
+        {"symbol": "app/source.py#MemorySource.read", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-read-memory", "operation": "callees",
+      "subject": "app/source.py#read_memory", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "app/source.py#MemorySource", "depth": 1, "certainty": "certain"},
+        {"symbol": "app/source.py#MemorySource.read", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load-all", "operation": "callees",
+      "subject": "app/loader.py#load_all", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Passing parse_config to map is a value use. Both list and map are builtins."
+    },
+    {
+      "id": "callees-legacy", "operation": "callees",
+      "subject": "app/legacy.py#parse_config", "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Only the builtin len runs here. There is no in-snapshot callee."
     }
   ]
 }

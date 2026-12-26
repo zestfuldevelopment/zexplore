@@ -453,6 +453,55 @@
         "results": [{"symbol": "src/box.ts#growAll", "depth": 1, "certainty": "possible"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-current",
+      "operation": "callers",
+      "subject": "src/config.ts#parseConfig",
+      "depth": 1,
+      "expected": {
+        "completeness": "complete",
+        "results": [{"symbol": "src/uses.ts#read", "depth": 1, "certainty": "certain"}],
+        "blockers": []
+      },
+      "note": "One caller with two sites on the same line, e12 by a quoted key and e13 by a dot. load calls the legacy parser."
+    },
+    {
+      "id": "callees-grow", "operation": "callees",
+      "subject": "src/box.ts#growAll", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/box.ts#Box.grow", "depth": 1, "certainty": "certain"},
+        {"symbol": "src/loud.ts#LoudBox.grow", "depth": 1, "certainty": "possible"}
+      ]}
+    },
+    {
+      "id": "callees-loud", "operation": "callees",
+      "subject": "src/loud.ts#LoudBox.grow", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/box.ts#Box.grow", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-load", "operation": "callees",
+      "subject": "src/uses.ts#load", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/legacy.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]}
+    },
+    {
+      "id": "callees-read", "operation": "callees",
+      "subject": "src/uses.ts#read", "depth": 1,
+      "expected": {"completeness": "complete", "blockers": [], "results": [
+        {"symbol": "src/config.ts#parseConfig", "depth": 1, "certainty": "certain"}
+      ]},
+      "note": "Both the fixed key and the dotted name invoke the same overload implementation. Cite e12 and e13."
+    },
+    {
+      "id": "callees-plugin", "operation": "callees",
+      "subject": "src/uses.ts#runPlugin", "depth": 1,
+      "expected": {"completeness": "partial", "blockers": ["e14"], "results": [
+        {"symbol": "src/config.ts#parseConfigLine", "depth": 1, "certainty": "possible"}
+      ]}
     }
   ]
 }

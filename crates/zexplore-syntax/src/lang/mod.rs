@@ -39,6 +39,13 @@ pub enum Grammar {
 }
 
 impl Grammar {
+    /// A file that describes values and emits no JavaScript of its own.
+    pub fn is_typescript_declaration_file(path: &str) -> bool {
+        [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| path.ends_with(end))
+    }
+
     /// The grammar for a path, by its extension, or `None` if no grammar reads it.
     pub fn from_path(path: &str) -> Option<Grammar> {
         match path.rsplit_once('.')?.1 {
@@ -150,6 +157,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             definitions: Vec::new(),
             scopes: vec![new_scope(None, ScopeKind::Module)],
             sites: Vec::new(),
+            subscripted_bases: BTreeSet::new(),
             imports: Vec::new(),
             exports: Vec::new(),
             assigned_members: BTreeSet::new(),
@@ -163,6 +171,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             key_arguments: Vec::new(),
             rebound: Vec::new(),
             dataclasses: Vec::new(),
+            metadata_types: BTreeSet::new(),
             gaps: Gaps {
                 parse_errors: count_errors(&tree),
                 ..Gaps::default()
@@ -322,8 +331,7 @@ fn new_scope(parent: Option<ScopeId>, kind: ScopeKind) -> Scope {
         type_name: None,
         bases: Vec::new(),
         unknown_bases: Vec::new(),
-        unread_members: false,
-        unread_statics: false,
+        computed_class_members: Vec::new(),
         base_at: None,
         names: BTreeMap::new(),
         reassigned: BTreeSet::new(),

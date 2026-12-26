@@ -15,8 +15,8 @@ use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, Trans
 use std::path::Path;
 use std::time::Duration;
 pub use tables::{
-    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredDefinition, StoredEdge,
-    StoredFile, StoredFolderUse, StoredSite, Update,
+    ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
+    StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
 };
 use zexplore_syntax::facts::{FileFacts, Position};
 
@@ -177,6 +177,26 @@ impl View<'_> {
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
         tables::references(&self.tx, target)
     }
+    /// Calls in the requested files naming this definition or listing it as a
+    /// candidate. The caller is the site's enclosing definition or its file.
+    /// The caller of this method still has to check the evidence class.
+    pub fn incoming_calls(
+        &self,
+        target: DefinitionKey,
+        in_file: impl Fn(&str) -> bool,
+    ) -> Result<Vec<StoredCall>, OpenError> {
+        tables::incoming_calls(&self.tx, target, in_file)
+    }
+
+    /// Type-only positions in one file's indexed facts. Ask once per file
+    /// with non-call references, after restricting it to the requested scope.
+    pub fn type_only_sites(
+        &self,
+        path: &str,
+    ) -> Result<std::collections::BTreeSet<Position>, OpenError> {
+        tables::type_only_sites(&self.tx, path)
+    }
+
     /// The files that export this definition again, and with `imports` those that import it too,
     /// each with the name that it has there, if any.
     pub fn offered_by(
@@ -214,6 +234,13 @@ impl View<'_> {
     /// The places that stand for this Python package, which has no file.
     pub fn folder_uses(&self, folder: &str) -> Result<Vec<StoredFolderUse>, OpenError> {
         tables::folder_uses(&self.tx, folder)
+    }
+    /// Lines where a bare call in a Python class body certainly names a method wrapper.
+    pub fn builtin_method_wrappers(
+        &self,
+        path: &str,
+    ) -> Result<std::collections::BTreeSet<u32>, OpenError> {
+        tables::builtin_method_wrappers(&self.tx, path)
     }
     /// The places that load a module by a path that is put together at run time, and keep it
     /// whole, in the order of the paths.

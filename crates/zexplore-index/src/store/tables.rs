@@ -1,6 +1,6 @@
 //! The rows of one generation. Any change to a table, to what a value means or to a number below
-//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: only the updater reads
-//! it, and only from an index whose name has the digest of this very code.
+//! needs a new [`FORMAT`](super::FORMAT). The text of `facts` alone does not: it is read only
+//! from an index whose name has the digest of this very code.
 use super::OpenError;
 use super::outside::{self, OutsideImport};
 use crate::snapshot::Sha256;
@@ -190,6 +190,11 @@ CREATE TABLE IF NOT EXISTS folder_use(
     PRIMARY KEY (file, n)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS folder_use_folder ON folder_use(folder);
+CREATE TABLE IF NOT EXISTS builtin_method_wrapper(
+    file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
+    line INTEGER NOT NULL,
+    PRIMARY KEY (file, line)
+) WITHOUT ROWID;
 -- The names that a file uses for all that they stand for. In Python also those it renames.
 CREATE TABLE IF NOT EXISTS whole_name(
     file INTEGER NOT NULL REFERENCES file DEFERRABLE INITIALLY DEFERRED,
@@ -541,7 +546,14 @@ impl Update<'_> {
                 .prepare_cached("INSERT OR IGNORE INTO own_export VALUES (?, ?, ?, ?)")?
                 .execute(params![id, name, at.line, at.column])?;
         }
-        for at in facts.iter().flat_map(|facts| &facts.computed.constants) {
+        let constants = facts.iter().flat_map(|facts| {
+            let computed = &facts.computed;
+            computed
+                .constants
+                .iter()
+                .chain(computed.implicit_enum_numbers(&file.path))
+        });
+        for at in constants {
             self.0
                 .prepare_cached("INSERT OR IGNORE INTO written_constant VALUES (?, ?, ?)")?
                 .execute(params![id, at.line, at.column])?;
@@ -557,6 +569,7 @@ impl Update<'_> {
                 "edge",
                 "outside_import",
                 "folder_use",
+                "builtin_method_wrapper",
                 "whole_name",
             ];
             self.clear(id, &tables)?;
@@ -709,6 +722,7 @@ impl Update<'_> {
             "erased",
             "outside_import",
             "folder_use",
+            "builtin_method_wrapper",
             "whole_name",
             "definition",
         ];
@@ -755,6 +769,26 @@ impl Update<'_> {
                 ])?;
         }
         Ok(true)
+    }
+
+    /// Records the lines whose method wrapper the resolver could prove.
+    pub fn put_builtin_method_wrappers(
+        &self,
+        path: &str,
+        lines: &BTreeSet<u32>,
+    ) -> Result<(), OpenError> {
+        let file = self.file_id(path)?;
+        let old = builtin_method_wrappers(self.0, path)?;
+        if &old != lines {
+            self.clear(file, &["builtin_method_wrapper"])?;
+            let mut insert = self
+                .0
+                .prepare_cached("INSERT INTO builtin_method_wrapper VALUES (?, ?)")?;
+            for line in lines {
+                insert.execute(params![file, line])?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the edges of a file, after every file that they name was put. `from` counts in
@@ -974,6 +1008,18 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
+/// One incoming call, in source order. A candidate is possible even when
+/// the site has a syntactic link to the method it declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCall {
+    pub site: StoredSite,
+    /// The target is the declared one. This alone does not prove certainty:
+    /// the site's evidence may be inferred.
+    pub declared: bool,
+    /// Unresolved or dispatched with an incomplete candidate list.
+    pub open: bool,
+}
+
 /// An edge as it was put, without the names of its ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredEdge {
@@ -1074,21 +1120,25 @@ fn first_sites(
         if places > limit {
             break;
         }
-        let outcome: u8 = r.get(7)?;
-        let reason = outcome.checked_sub(UNRESOLVED);
-        found.push(StoredSite {
-            path: r.get(0)?,
-            kind: listed(&KINDS, r.get(1)?)?,
-            name: Token {
-                text: r.get(2)?,
-                at,
-            },
-            from: r.get(5)?,
-            class: listed(&CLASSES, r.get(6)?)?,
-            reason: reason.map(|n| listed(&REASONS, n)).transpose()?,
-        });
+        found.push(read_site(r, at)?);
     }
     Ok(found)
+}
+
+fn read_site(r: &Row, at: Position) -> Result<StoredSite, OpenError> {
+    let outcome: u8 = r.get(7)?;
+    let reason = outcome.checked_sub(UNRESOLVED);
+    Ok(StoredSite {
+        path: r.get(0)?,
+        kind: listed(&KINDS, r.get(1)?)?,
+        name: Token {
+            text: r.get(2)?,
+            at,
+        },
+        from: r.get(5)?,
+        class: listed(&CLASSES, r.get(6)?)?,
+        reason: reason.map(|n| listed(&REASONS, n)).transpose()?,
+    })
 }
 
 /// The files that export this target again, and with `imports` also those that import it, as the
@@ -1219,6 +1269,17 @@ pub(super) fn held_by_an_import(
         Ok((r.get(0)?, Position { line, column }))
     })?;
     Ok(places.collect::<Result<_, _>>()?)
+}
+
+pub(super) fn builtin_method_wrappers(
+    db: &Connection,
+    path: &str,
+) -> Result<BTreeSet<u32>, OpenError> {
+    let mut query = db.prepare_cached(
+        "SELECT b.line FROM builtin_method_wrapper b JOIN file f ON f.id = b.file WHERE f.path = ?",
+    )?;
+    let lines = query.query_map([path], |row| row.get(0))?;
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// The places that stand for this package without a file. An import that no other file can take the
@@ -1415,6 +1476,57 @@ pub(super) fn references(
          WHERE e.target = ? AND e.kind != ? ORDER BY f.path, e.line, e.column, e.kind, e.n"
     ))?;
     sites(&mut find, params![target.0, overrides])
+}
+
+pub(super) fn incoming_calls(
+    db: &Connection,
+    target: DefinitionKey,
+    in_file: impl Fn(&str) -> bool,
+) -> Result<Vec<StoredCall>, OpenError> {
+    // Keep both reverse indexes usable. A dispatch can list its declared
+    // method among its candidates too. An unresolved edge has a NULL target.
+    let mut find = db.prepare_cached(&format!(
+        "SELECT {SITE}, 1 AS declared, e.open, e.n
+         FROM edge e JOIN file f ON f.id = e.file
+         WHERE e.target = ?1 AND e.kind = ?2
+         UNION ALL
+         SELECT {SITE}, 0 AS declared, e.open, e.n
+         FROM candidate c JOIN edge e USING (file, line, column, kind, n)
+         JOIN file f ON f.id = e.file
+         WHERE c.target = ?1 AND c.kind = ?2 AND e.target IS NOT ?1
+         ORDER BY f.path, e.line, e.column, e.n"
+    ))?;
+    let mut rows = find.query(params![target.0, number(&KINDS, EdgeKind::Calls)])?;
+    let mut calls = Vec::new();
+    while let Some(r) = rows.next()? {
+        if !in_file(r.get_ref(0)?.as_str().map_err(damaged)?) {
+            continue;
+        }
+        let at = Position {
+            line: r.get(3)?,
+            column: r.get(4)?,
+        };
+        calls.push(StoredCall {
+            site: read_site(r, at)?,
+            declared: r.get(8)?,
+            open: r.get::<_, u8>(9)? != CLOSED,
+        });
+    }
+    Ok(calls)
+}
+
+pub(super) fn type_only_sites(
+    db: &Connection,
+    path: &str,
+) -> Result<BTreeSet<Position>, OpenError> {
+    let mut find =
+        db.prepare_cached("SELECT facts FROM file WHERE path = ? AND facts IS NOT NULL")?;
+    let mut rows = find.query([path])?;
+    let Some(r) = rows.next()? else {
+        return Ok(BTreeSet::new());
+    };
+    let facts = unpack(r.get_ref(0)?.as_blob().map_err(damaged)?)?;
+    Ok(facts.type_only_sites())
 }
 
 /// Every edge of one file, in source order.

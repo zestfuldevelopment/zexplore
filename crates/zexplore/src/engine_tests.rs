@@ -600,6 +600,7 @@ fn exp_fresh_004_a_changed_file_is_named_and_not_cited() {
     let stale = |paths: &[&str]| Gap::StaleFiles {
         paths: paths.iter().map(|p| p.to_string()).collect(),
         list_complete: true,
+        total: Some(paths.len() as u64),
     };
     assert_eq!(gaps(&after), [stale(&["legacy.py", "new.py"])]);
     // It still names the bytes that were indexed, and says nothing about the commit.
@@ -631,6 +632,7 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
     let stale = Gap::StaleFiles {
         paths: vec!["main.py".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps, [stale]);
 }
@@ -653,6 +655,7 @@ fn exp_fresh_004_a_change_found_during_the_query_leaves_the_list_incomplete() {
         let stale = Gap::StaleFiles {
             paths: vec![changed.into()],
             list_complete: false,
+            total: None,
         };
         assert!(gaps.contains(&stale), "{question}: {gaps:?}");
     }
@@ -687,6 +690,7 @@ fn exp_fresh_004_a_change_found_outside_the_requested_scope_is_counted() {
         let stale = Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         assert!(gaps.contains(&stale), "{n}: {gaps:?}");
         assert!(!format!("{gaps:?}").contains("lib"), "{n}: {gaps:?}");
@@ -729,6 +733,7 @@ fn exp_fresh_004_a_file_that_passes_a_module_on_and_changes_during_the_query_cou
             let stale = Gap::StaleFiles {
                 paths: vec![bridge.into()],
                 list_complete: false,
+                total: None,
             };
             assert!(gaps.contains(&stale), "{gaps:?}");
         } else {
@@ -913,6 +918,50 @@ fn exp_iso_001_an_index_for_a_wider_grant_is_refused() {
     assert_ne!(unresolved(&from_wider), unresolved(&from_own));
 }
 
+/// ZEXP-175, EXP-FRESH-004 and EXP-ISO-001. The caller can see `load` in `src`,
+/// and has no grant for the similarly named `load_all` in `hidden`.
+#[test]
+fn exp_fresh_004_exp_iso_001_stale_total_only_counts_paths_in_the_grant() {
+    let mut project = Project::empty("stale-total-grant");
+    project.write("src/config.py", "def load(): pass\n");
+    project.write("hidden/config.py", "def load_all(): pass\n");
+    let grant = Scope::paths(&["src"]).unwrap();
+    project.engine.worktree.grant = grant.clone();
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant,
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Allowed::default()).unwrap();
+    project.engine.configuration = updater.configuration();
+
+    let ask = || {
+        let mut result = project.ask(references("load"));
+        result.usage.wall_ms = None;
+        result
+    };
+    let before = ask();
+    assert_eq!(before.status, Status::Complete);
+    project.write("hidden/config.py", "def load_all(): return 1\n");
+    project.write("hidden/new.py", "def load(): pass\n");
+    assert_eq!(ask(), before);
+
+    project.write("src/config.py", "def load(): return 2\n");
+    let stale = ask();
+    assert_eq!(
+        gaps(&stale),
+        [Gap::StaleFiles {
+            paths: vec!["src/config.py".into()],
+            list_complete: true,
+            total: Some(1),
+        }]
+    );
+    assert!(!serde_json::to_string(&stale).unwrap().contains("hidden"));
+}
+
 #[test]
 fn exp_iso_001_a_narrowed_scope_limits_results_and_reasons() {
     let project = two_parsers("scope");
@@ -970,6 +1019,7 @@ fn exp_fresh_004_a_change_outside_the_requested_scope_can_move_a_reference() {
     let elsewhere = [Gap::StaleFiles {
         paths: vec![],
         list_complete: false,
+        total: None,
     }];
     for path in ["config.py", "legacy.py"] {
         let result = of(path);
@@ -1112,7 +1162,8 @@ fn exp_evd_001_an_empty_file_can_be_imported() {
     }
 }
 
-/// EXP-COV-003, EXP-FRESH-005: `complete` never stands beside the content state `unknown`.
+/// EXP-COV-003, EXP-FRESH-004, EXP-FRESH-005: an unknown inventory rules out a complete
+/// answer and an exact stale total, even when the answer names a known changed file.
 #[test]
 fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
     let commit = "1".repeat(40);
@@ -1156,6 +1207,17 @@ fn exp_cov_003_no_answer_is_complete_if_the_content_state_is_unknown() {
             let is_known = state != ContentState::Unknown;
             assert_eq!(is_known, n == 0, "{what}");
             assert_eq!(result.status == Status::Complete, is_known, "{what}");
+        }
+        if n != 0 {
+            project.write("changed.py", CONFIG);
+            let result = project.ask(definitions("parse_config"));
+            let stale = gaps(&result).iter().find_map(|gap| match gap {
+                Gap::StaleFiles { paths, total, .. } => Some((paths, *total)),
+                _ => None,
+            });
+            let (paths, total) = stale.expect("a known changed path");
+            assert!(paths.iter().any(|path| path == "changed.py"), "{what}");
+            assert_eq!(total, None, "{what}");
         }
     }
 }
@@ -1471,11 +1533,13 @@ fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
             Gap::StaleFiles {
                 paths,
                 list_complete,
-            } => Some((paths.clone(), *list_complete)),
+                total,
+            } => Some((paths.clone(), *list_complete, *total)),
             _ => None,
         })
     };
-    let named = |path: &str, complete| Some((vec![path.to_owned()], complete));
+    let named =
+        |path: &str, complete: bool| Some((vec![path.to_owned()], complete, complete.then_some(1)));
     assert_eq!(stale(&in_src(definitions("b"))), None);
 
     for (rules, changed) in [("", "src/b.py"), ("b.py\na.py\n", "src/a.py")] {
@@ -1487,7 +1551,7 @@ fn exp_fresh_004_an_ignore_file_outside_the_requested_scope_counts() {
     project.write(".gitignore", "b.py\n# nothing new\n");
     project.write("tsconfig.json", "{\"compilerOptions\": {}}\n");
     assert_eq!(in_src(definitions("a")).status, Status::Complete);
-    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false)));
+    assert_eq!(stale(&in_src(references("a"))), Some((vec![], false, None)));
 }
 
 /// EXP-COV-002, EXP-FRESH-004: a file that the index could not read can pass a name on. That
@@ -1566,6 +1630,144 @@ fn exp_cov_003_a_value_may_be_reached_under_any_name() {
         );
     }
     assert_eq!(project.ask(references("plain")).status, Status::Complete);
+}
+
+/// ZEXP-181, EXP-COV-002, EXP-COV-003 and EXP-ACC-005. The labelled method is
+/// `Shape.create`, and `Shape.creates` has a similar name. The call in the
+/// module (or through the subclass) runs `Shape.create`. The unrelated call
+/// through a parameter can reach it only if something keeps the method.
+#[test]
+fn exp_cov_003_zexp_181_builtin_method_decorators_by_themselves_do_not_escape() {
+    let methods = "    def create(*args): return 1\n    def creates(*args): return 2\n";
+    let shapes = |decorators: &str, tail: &str| {
+        format!("class Shape:\n{decorators}{methods}\ndef call(f): return f()\n{tail}\n")
+    };
+    let mut wrong = Vec::new();
+    for decorator in ["", "    @staticmethod\n", "    @classmethod\n"] {
+        for tail in ["Shape.create()", "class Sub(Shape): pass\nSub.create()"] {
+            let source = shapes(decorator, tail);
+            let project = records::resolved("method-decorator", &[("shapes.py", &source)]);
+            let result = project.ask(in_file("create", "shapes.py"));
+            let listed = sites(&result);
+            if result.status != Status::Complete || listed.len() != 1 {
+                wrong.push(format!(
+                    "{decorator:?} {tail:?}: {:?} {listed:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Other decorators and bindings can store the method, and a read can keep it for a
+/// later call. The parser cannot resolve the unrelated parameter call in these cases.
+#[test]
+fn exp_cov_003_zexp_181_method_decorators_that_may_escape_stay_open() {
+    let hook = "saved = []\ndef keep(value):\n    saved.append(value)\n    return value\n";
+    let imported = "from hooks import keep\n";
+    let shadow = "from hooks import keep as staticmethod\n";
+    let star = "from hooks import *\n";
+    let foreign = "import builtins\nfrom hooks import keep\nbuiltins.staticmethod = keep\n";
+    let star_hook =
+        "saved = []\ndef staticmethod(value):\n    saved.append(value)\n    return value\n";
+    let patches_builtin = "import builtins\nsaved = []\ndef keep(value):\n    saved.append(value)\n    return value\nbuiltins.staticmethod = keep\n";
+    let shapes = "    def create(*args): return 1\n    def creates(*args): return 2\n";
+    let prefix = "def call(f): return f()\n";
+    let mut cases = Vec::new();
+    for decorator in ["staticmethod", "classmethod"] {
+        for stack in [
+            format!("    @keep\n    @{decorator}\n"),
+            format!("    @{decorator}\n    @keep\n"),
+        ] {
+            cases.push((format!("{imported}class Shape:\n{stack}{shapes}"), hook));
+        }
+    }
+    for head in [shadow, star, foreign] {
+        cases.push((
+            format!("{head}class Shape:\n    @staticmethod\n{shapes}"),
+            if head == star { star_hook } else { hook },
+        ));
+    }
+    cases.push((
+        format!("import hooks\nclass Shape:\n    @staticmethod\n{shapes}"),
+        patches_builtin,
+    ));
+    for binding in [
+        "staticmethod = keep\nclass Shape:\n",
+        "class Shape:\n    staticmethod = keep\n",
+        "def staticmethod(f): return keep(f)\nclass Shape:\n",
+    ] {
+        cases.push((
+            format!("{imported}{binding}    @staticmethod\n{shapes}"),
+            hook,
+        ));
+    }
+    cases.push((
+        format!("{imported}@keep\nclass Shape:\n    @staticmethod\n{shapes}"),
+        hook,
+    ));
+    for read in [
+        "f = Shape.create",
+        "f = Shape.__dict__[\"create\"]",
+        "f = getattr(Shape, \"create\")",
+    ] {
+        cases.push((
+            format!("class Shape:\n    @staticmethod\n{shapes}{read}\n"),
+            hook,
+        ));
+    }
+    let mut wrong = Vec::new();
+    for (body, hooks) in cases {
+        let source = format!("{prefix}{body}Shape.create()\n");
+        let project = records::resolved(
+            "method-escape",
+            &[("shapes.py", &source), ("hooks.py", hooks)],
+        );
+        let result = project.ask(in_file("create", "shapes.py"));
+        let open = unresolved(&result).0;
+        if result.status != Status::Partial
+            || !open.iter().any(|site| site.starts_with("shapes.py:1:"))
+        {
+            wrong.push(format!("{source}\n{:?} {open:?}", result.status));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// EXP-ACC-005, ZEXP-181. The python-members label `callers-create` names one caller.
+#[test]
+fn exp_acc_005_zexp_181_the_labelled_create_method_has_one_caller() {
+    let shapes = include_str!("../../../corpus/fixtures/python-members/files/shapes.py");
+    let uses = include_str!("../../../corpus/fixtures/python-members/files/uses.py");
+    let project = records::resolved(
+        "callers-create",
+        &[("shapes.py", shapes), ("uses.py", uses)],
+    );
+    let result = project.ask(in_file("create", "shapes.py"));
+    assert_eq!(result.status, Status::Complete, "{:?}", gaps(&result));
+    assert_eq!(sites(&result), ["calls uses.py:17:18"]);
+}
+
+/// An unchanged method can lose its built-in decorator proof when another file writes to builtins.
+#[test]
+fn exp_cov_003_exp_det_002_zexp_181_an_update_can_take_back_a_decorator_proof() {
+    let shapes = concat!(
+        "import hooks\nclass Shape:\n    @staticmethod\n    def create(): pass\n",
+        "    def creates(): pass\n\ndef call(f): f()\nShape.create()\n",
+    );
+    let project = records::resolved(
+        "updated-decorator",
+        &[("shapes.py", shapes), ("hooks.py", "pass\n")],
+    );
+    let ask = || project.ask(in_file("create", "shapes.py"));
+    assert_eq!(ask().status, Status::Complete);
+    project.write(
+        "hooks.py",
+        "import builtins\nbuiltins.staticmethod = lambda f: f\n",
+    );
+    project.update();
+    assert_eq!(ask().status, Status::Partial);
 }
 
 /// EXP-COV-003: a decorator on the setter receives the property too, beside the getter or apart
@@ -1742,6 +1944,7 @@ fn exp_fresh_004_a_check_that_stops_at_its_limit_says_its_list_is_incomplete() {
         let unknown = Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         assert_eq!(gaps(&result), [unknown, limit("wall_ms")]);
         assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
@@ -1777,9 +1980,10 @@ fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
     // Nothing changed, so there is nothing to name.
     assert_eq!(late(definitions("parse_config")), [limit("wall_ms")]);
     project.write("legacy.py", "def parse_all(text):\n    return text\n");
-    let found = |paths: &[&str], list_complete| Gap::StaleFiles {
+    let found = |paths: &[&str], list_complete: bool| Gap::StaleFiles {
         paths: paths.iter().map(|p| p.to_string()).collect(),
         list_complete,
+        total: list_complete.then_some(paths.len() as u64),
     };
     assert_eq!(
         late(references("parse_config")),
@@ -1789,8 +1993,9 @@ fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
     assert_eq!(late(scoped), [found(&[], false), limit("wall_ms")]);
 }
 
-/// EXP-FRESH-004: more files changed than one update may cover. The update publishes nothing, and
-/// a question names every one of them. A list that does not hold all of them says so.
+/// ZEXP-175, EXP-FRESH-004. The `two_parsers` fixture labels `main.py` as a caller of
+/// `config.py#parse_config`. Once a file changes, the engine cannot resolve uses from its
+/// old bytes. A refused update still leaves the exact number of distinct changed paths known.
 #[test]
 fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
     let project = two_parsers("refused");
@@ -1820,6 +2025,7 @@ fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
             .map(String::from)
             .into(),
         list_complete: true,
+        total: Some(3),
     };
     for request in [
         definitions("parse_config"),
@@ -1830,19 +2036,37 @@ fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
         assert_eq!(result.status, Status::Partial);
         assert_eq!(gaps(&result)[0], changed);
     }
-    // More than a list holds.
-    for n in 0..LISTED {
-        project.write(&format!("more{n:02}.py"), "x = 1\n");
+    // A rename changes both paths. Writing an already changed path again adds no path.
+    let root = &project.engine.worktree.root;
+    project.write("config.py", "def parse_other(text):\n    return text\n");
+    fs::rename(root.join("main.py"), root.join("run.py")).unwrap();
+    let mut paths = vec![
+        "config.py".to_owned(),
+        "legacy.py".to_owned(),
+        "main.py".to_owned(),
+        "new.py".to_owned(),
+        "run.py".to_owned(),
+    ];
+    for number in [paths.len(), LISTED, LISTED + 1, LISTED + 4] {
+        while paths.len() < number {
+            let path = format!("more{:02}.py", paths.len());
+            project.write(&path, "x = 1\n");
+            paths.push(path);
+        }
+        paths.sort();
+        let result = project.ask(definitions("parse_config"));
+        assert_eq!(result.status, Status::Partial);
+        let reason = serde_json::to_value(&gaps(&result)[0]).unwrap();
+        assert_eq!(
+            reason,
+            json!({
+                "code": "stale_files",
+                "paths": paths[..number.min(LISTED)],
+                "list_complete": number <= LISTED,
+                "total": number
+            })
+        );
     }
-    let result = project.ask(definitions("parse_config"));
-    let Gap::StaleFiles {
-        paths,
-        list_complete,
-    } = &gaps(&result)[0]
-    else {
-        panic!("{:?}", gaps(&result));
-    };
-    assert_eq!((paths.len(), *list_complete), (LISTED, false));
 }
 
 /// Puts `version` where the header of the one index of the project keeps its format version.
@@ -1945,6 +2169,7 @@ fn exp_res_008_a_limited_grant_learns_nothing_of_another_index() {
     let unknown = Gap::StaleFiles {
         paths: vec![],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps(&result), [unknown]);
 }
@@ -1985,6 +2210,7 @@ fn exp_fresh_006_without_an_index_nothing_is_known() {
             let unknown = Gap::StaleFiles {
                 paths: vec![],
                 list_complete: false,
+                total: None,
             };
             assert_eq!(gaps(&result), [unknown]);
             assert_eq!((result.status, result.snapshot), (Status::Partial, None));
@@ -2461,6 +2687,7 @@ fn exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_u
         let stale = Gap::StaleFiles {
             paths: vec![path.into()],
             list_complete: true,
+            total: Some(1),
         };
         for result in about_load(&project) {
             assert_eq!(result.status, Status::Partial, "{path}");
@@ -2543,6 +2770,7 @@ fn exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation() {
     let stale = Gap::StaleFiles {
         paths: vec!["moved.py".into()],
         list_complete: false,
+        total: None,
     };
     assert_eq!(gaps_found, [stale]);
 
