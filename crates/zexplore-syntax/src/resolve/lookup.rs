@@ -1770,6 +1770,65 @@ impl World<'_> {
     }
 
     /// Whether a member whose name is not written out may take the place of `item` in what
+    /// a named TypeScript class or a `super` lookup finds. Follow `extends` from the
+    /// lookup's starting class up to and including the class that declares `item`.
+    pub(super) fn unread_on_class_chain(
+        &self,
+        mut class: Item,
+        item: Item,
+        statics: bool,
+        trail: &mut Trail,
+    ) -> bool {
+        let Item::Def(file, member) = item else {
+            return false;
+        };
+        if !self.any_unread {
+            return false;
+        }
+        let owner = self.files[file].facts.definitions[member].scope;
+        // Keep the visited classes on this lookup's trail to stop on cycles and limits.
+        let trail = &mut trail.apart();
+        while let Item::Def(f, d) = class {
+            if !self.has_statics(class) {
+                break;
+            }
+            let definition = &self.files[f].facts.definitions[d];
+            self.note(Key::Members(definition.name.text.clone()));
+            if self.has_unread_members(class, statics) {
+                return true;
+            }
+            if (f == file && self.bodies(f, d).any(|body| body == owner))
+                || !trail.enter(Step::Supertypes(class))
+            {
+                break;
+            }
+            let Some(base) = self.extended(class, trail).and_then(|base| base.one()) else {
+                break;
+            };
+            class = base;
+        }
+        false
+    }
+
+    fn scope_has_unread_members(&self, file: usize, body: ScopeId, statics: bool) -> bool {
+        let scope = &self.files[file].facts.scopes[body];
+        if statics {
+            scope.unread_statics
+        } else {
+            scope.unread_members
+        }
+    }
+
+    fn has_unread_members(&self, class: Item, statics: bool) -> bool {
+        match class {
+            Item::Def(f, d) => self
+                .bodies(f, d)
+                .any(|body| self.scope_has_unread_members(f, body, statics)),
+            _ => false,
+        }
+    }
+
+    /// Whether a member whose name is not written out may take the place of `item` in what
     /// counts as a `class`: in an object, or with `statics` on the class itself. It may stand in
     /// a class below, or between `class` and the one that has `item`.
     pub(super) fn may_be_unread(
@@ -1782,21 +1841,7 @@ impl World<'_> {
         if !self.any_unread {
             return false;
         }
-        let is_unread = |file: usize, body: usize| {
-            let scope = &self.files[file].facts.scopes[body];
-            match statics {
-                true => scope.unread_statics,
-                false => scope.unread_members,
-            }
-        };
-        let has_unread = |of: &Item| match *of {
-            Item::Def(f, d) => {
-                let definition = &self.files[f].facts.definitions[d];
-                let mut bodies = definition.body.iter().chain(&definition.merged);
-                bodies.any(|body| is_unread(f, *body))
-            }
-            _ => false,
-        };
+        let has_unread = |of: &Item| self.has_unread_members(*of, statics);
         let owner = match item {
             Item::Def(f, d) => {
                 let facts = self.files[f].facts;
@@ -1821,7 +1866,9 @@ impl World<'_> {
             }
         }
         let mut values = self.unnamed.get("").into_iter().flatten();
-        values.any(|one| one.above.contains(&class) && is_unread(one.file, one.body))
+        values.any(|one| {
+            one.above.contains(&class) && self.scope_has_unread_members(one.file, one.body, statics)
+        })
     }
 
     /// What the classes written as a value that may be below `class` have as `name`.

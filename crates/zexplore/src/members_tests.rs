@@ -3,6 +3,157 @@
 use super::records::resolved;
 use super::*;
 
+/// ZEXP-169, EXP-ACC-002 and EXP-COV-002. Each row calls either `load` or `loads`
+/// once, from the statement or method shown. When the key can be that name, the
+/// written method is only a possible target. The parser cannot name the computed
+/// method. In the other rows the call leads to the written method in `a.ts`.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_169_computed_class_members_keep_calls_open() {
+    let mut wrong = Vec::new();
+    for (members, caller, subject, from, open) in [
+        ("static [key]() {}", "B.load();", "load", "", true),
+        (
+            "static [key]() {}",
+            "class C extends B {}\nC.load();",
+            "load",
+            "",
+            true,
+        ),
+        (
+            "static [key]() {}",
+            "class C extends B { static go() { super.load(); } }",
+            "load",
+            "C.go",
+            true,
+        ),
+        (
+            "[key]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            true,
+        ),
+        (
+            "[key]() {}",
+            "class C extends B { go() { super['loads'](); } }",
+            "loads",
+            "C.go",
+            true,
+        ),
+        ("[key]() {}", "new B().loads();", "loads", "", true),
+        ("[key]() {}", "B.load();", "load", "", false),
+        (
+            "static [key]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        (
+            "static [Symbol.iterator]() {}",
+            "B.load();",
+            "load",
+            "",
+            false,
+        ),
+        (
+            "[Symbol.iterator]() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        ("static ['other']() {}", "B.load();", "load", "", false),
+        (
+            "['other']() {}",
+            "class C extends B { go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+        (
+            "",
+            "class C extends B { [key]() {} go() { super.loads(); } }",
+            "loads",
+            "C.go",
+            false,
+        ),
+    ] {
+        let a = "export class A { static load() {} loads() {} }\n";
+        let b = format!(
+            "import {{ A }} from './a';\nconst key = process.env.ZEXP_FIXTURE_KEY;\n\
+             class B extends A {{ {members} }}\n{caller}\n"
+        );
+        let project = resolved("computed-class-member", &[("a.ts", a), ("b.ts", &b)]);
+        let result = project.ask(in_file(subject, "a.ts"));
+        let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+            panic!("expected references");
+        };
+        let calls: Vec<_> = sites
+            .iter()
+            .filter(|s| s.kind == EdgeKind::Calls)
+            .map(|s| (s.citation.path.as_str(), s.from.as_str(), s.evidence.class))
+            .collect();
+        let expected = if open {
+            (
+                Status::Partial,
+                vec![("b.ts", from, EvidenceClass::Inferred)],
+            )
+        } else {
+            (
+                Status::Complete,
+                vec![("b.ts", from, EvidenceClass::Syntactic)],
+            )
+        };
+        if (result.status, &calls) != (expected.0, &expected.1) {
+            wrong.push(format!(
+                "{members}; {caller}: {:?} {calls:?} {:?}",
+                result.status,
+                codes(&result)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The written member may be in the same class as the computed member. Both
+/// `B.load()` and the `super.load()` in `C.go` can call either member.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_169_the_written_member_can_be_in_the_same_class() {
+    let project = resolved(
+        "computed-own-class-member",
+        &[
+            (
+                "a.ts",
+                "export class B { static load() {} static [process.env.ZEXP_FIXTURE_KEY]() {} static loads() {} }\n",
+            ),
+            (
+                "b.ts",
+                "import { B } from './a';\nB.load();\nclass C extends B { static go() { super.load(); } }\n",
+            ),
+        ],
+    );
+    let result = project.ask(in_file("load", "a.ts"));
+    let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+        panic!("expected references");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .filter(|s| s.kind == EdgeKind::Calls)
+        .map(|s| (s.citation.path.as_str(), s.from.as_str(), s.evidence.class))
+        .collect();
+    assert_eq!(
+        (result.status, calls),
+        (
+            Status::Partial,
+            vec![
+                ("b.ts", "", EvidenceClass::Inferred),
+                ("b.ts", "C.go", EvidenceClass::Inferred),
+            ]
+        )
+    );
+}
+
 /// `load` and `save` are similarly named, and nobody writes `load` but its class. `run` calls what
 /// it is given.
 const TYPESCRIPT: (&str, &str) = (
