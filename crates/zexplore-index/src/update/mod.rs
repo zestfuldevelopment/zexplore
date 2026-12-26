@@ -15,7 +15,7 @@ use crate::worktree::{in_parallel, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zexplore_syntax::facts::{FileFacts, Language};
 use zexplore_syntax::lang::{Grammar, extract_while};
 use zexplore_syntax::resolve::{Project, resolve_while};
@@ -277,7 +277,50 @@ impl Updater {
             require_git_facts: true,
             ..Allowed::default()
         };
-        self.update_checked(allowed, budget, true, || ())
+        std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
+        // Serialize explicit builders before either one can initialize the same
+        // new database. Queries still take the existing store locks.
+        let path = self
+            .index
+            .join(format!("build-{}.lock", self.configuration().as_str()));
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(OpenError::Io)?;
+        let stop = |reason, waiting_for_lock| UpdateError::Stopped {
+            reason,
+            had_index: None,
+            waiting_for_lock,
+        };
+        let pause = || std::thread::sleep(budget.remaining(Duration::from_millis(5)));
+        let mut waited = false;
+        loop {
+            if let Some(reason) = budget.stop() {
+                return Err(stop(reason, waited));
+            }
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    waited = true;
+                    pause();
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(OpenError::Io(error).into()),
+            }
+        }
+        loop {
+            match self.update_checked(allowed, budget, true, || ()) {
+                Err(UpdateError::Index(OpenError::Locked)) => {
+                    if let Some(reason) = budget.stop() {
+                        return Err(stop(reason, true));
+                    }
+                    pause();
+                }
+                result => return result,
+            }
+        }
     }
 
     /// `checked` runs each time the files were compared with the index. A test changes them there.

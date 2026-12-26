@@ -460,26 +460,31 @@ fn absolute_directory(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut at = absolute.as_path();
     let mut missing = Vec::new();
-    loop {
+    let mut resolved = loop {
         match at.canonicalize() {
-            Ok(mut resolved) if resolved.is_dir() => {
-                resolved.extend(missing.into_iter().rev());
-                return Ok(resolved);
-            }
-            Err(error)
-                if error.kind() == ErrorKind::NotFound
-                    && matches!(fs::symlink_metadata(at), Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound) =>
-            {
-                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(error);
-                };
-                missing.push(name);
-                at = parent;
-            }
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == ErrorKind::NotFound => match fs::symlink_metadata(at) {
+                Ok(metadata) if metadata.is_dir() => {
+                    // A second invocation created the directory after canonicalize.
+                    break at.canonicalize()?;
+                }
+                Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound => {
+                    let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                        return Err(error);
+                    };
+                    missing.push(name);
+                    at = parent;
+                }
+                _ => return Err(error),
+            },
             Err(error) => return Err(error),
-            _ => return Err(io::Error::from(ErrorKind::NotADirectory)),
         }
+    };
+    if !resolved.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
     }
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved)
 }
 
 fn user_cache() -> Option<PathBuf> {
