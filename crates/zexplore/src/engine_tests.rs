@@ -22,6 +22,8 @@ mod closed;
 mod held_outside;
 #[path = "left_out_tests.rs"]
 mod left_out;
+#[path = "limited_answers_tests.rs"]
+mod limited_answers;
 #[path = "members_tests.rs"]
 mod members;
 #[path = "../../zexplore-index/src/store/no_write.rs"]

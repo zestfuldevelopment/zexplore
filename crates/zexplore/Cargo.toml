@@ -25,3 +25,4 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 unicode-normalization = "0.1"
+zexplore-index = { path = "../zexplore-index", features = ["test-clock"] }

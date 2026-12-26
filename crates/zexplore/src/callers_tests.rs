@@ -5,7 +5,9 @@ use records::resolved;
 #[path = "callees_tests.rs"]
 mod callees;
 
-fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
+pub(super) use callees::callees_request;
+
+pub(super) fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);
     let Query::References { name, path } = accepted.query else {
         unreachable!()
@@ -185,7 +187,9 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
         "{scoped}: {result:?}"
     );
 
-    assert_eq!(CHECKING_CLASS.take(), outgoing, "{result:?}");
+    // For callees, checking the subject's citation reads app.py before the walk
+    // can reach depth two, so a zero post-comparison byte budget stops first.
+    assert!(!CHECKING_CLASS.take(), "{result:?}");
 
     // Stop after comparison, in incoming coverage or during class expansion.
     let reached = move || {
@@ -216,7 +220,13 @@ fn check_call_budget(project: &Project, accepted: Accepted, expected: &[(&str, u
     CHECKING_CLASS.take();
     assert_eq!(result.status, Status::Partial, "{result:?}");
     assert!(gaps(&result).contains(&limit("wall_ms")), "{result:?}");
-    assert!(hits(&result).is_empty());
+    if outgoing {
+        // Depth-two class checking runs after the depth-one and depth-two hits
+        // in app.py were checked, so the wall stop retains those checked hits.
+        assert_eq!(hits(&result), hits(&baseline), "{result:?}");
+    } else {
+        assert!(hits(&result).is_empty(), "{result:?}");
+    }
 
     let budget = Budget::new(None, None, Some(Arc::new(reached)));
     let result =
@@ -568,8 +578,7 @@ fn check_floors(operation: &str, floors: &Value, scores: BTreeMap<String, Score>
 
 /// The direct dynamic call is possible. The longer path through middle
 /// is certain and upgrades outer as well, one level later.
-#[test]
-fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
+pub(super) fn paths_with_different_certainty() -> Project {
     let code = "def parse(): pass\ndef middle(): parse()\ndef run(f): f(); middle()\ndef outer(): run(parse)\n";
     let call = |from: &str, line, column, name: &str, rest| {
         edge(
@@ -597,7 +606,12 @@ fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
             exact("a.py#parse"),
         ),
     ];
-    let p = Project::new("longer", &[("a.py", code)], &edges);
+    Project::new("longer", &[("a.py", code)], &edges)
+}
+
+#[test]
+fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
+    let p = paths_with_different_certainty();
     for depth in 1..=3 {
         let forward = callees::outgoing(&p, references("run"), depth);
         let parse = hits(&forward)

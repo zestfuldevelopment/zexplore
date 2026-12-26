@@ -56,12 +56,15 @@ impl Walk {
 
     /// A new result costs one symbol and its first site. A later site
     /// costs one, even on a longer path to the same symbol.
+    /// Both the site and any new symbol are checked before the hit is kept.
     fn record(
         &mut self,
-        work: &Work<'_>,
+        work: &mut Work<'_>,
         symbol_id: Target,
         to: Target,
         call: StoredCall,
+        distance: u64,
+        via: (Certainty, EvidenceClass),
     ) -> Result<Option<Step>, Stop> {
         let site = call.site;
         let class = site.class;
@@ -75,24 +78,27 @@ impl Walk {
             self.truncated = true;
             return Ok(None);
         }
-        self.left -= cost;
+        let site = reference(to, site)?;
+        work.open(&site.citation)?;
+        let path = (via.0.max(certainty), via.1.max(class));
         let hit = match self.hits.entry(symbol_id.clone()) {
             Entry::Occupied(o) => o.into_mut(),
             Entry::Vacant(v) => {
                 let symbol = symbol(definition(work, &symbol_id)?)?;
+                work.open_symbol(&symbol)?;
                 v.insert(CallHit {
                     symbol,
-                    depth: u64::MAX,
-                    certainty: Certainty::Possible,
-                    class: EvidenceClass::Unresolved,
+                    depth: distance,
+                    certainty: path.0,
+                    class: path.1,
                     sites: vec![],
                 })
             }
         };
-        hit.sites.push(CallSite {
-            site: reference(to, site)?,
-            certainty,
-        });
+        self.left -= cost;
+        debug_assert!(hit.depth <= distance);
+        (hit.certainty, hit.class) = path.min((hit.certainty, hit.class));
+        hit.sites.push(CallSite { site, certainty });
         Ok(Some(Step {
             next: symbol_id,
             certainty,
@@ -184,14 +190,18 @@ impl Walk {
         Ok(writes)
     }
 
-    /// Read and cite each incoming edge once, even if a better path later
-    /// needs to follow it again.
+    /// Check each incoming edge once, even if a better path later
+    /// needs to follow it again. The breadth-first walk knows the first
+    /// distance when it admits an edge, even when this expansion stops.
     fn incoming(
         &mut self,
         work: &mut Work<'_>,
         id: &Target,
-        follow: bool,
+        distance: u64,
+        depth: u64,
+        via: (Certainty, EvidenceClass),
     ) -> Result<Vec<Step>, Stop> {
+        let follow = distance < depth;
         let subject = definition(work, id)?;
         // A call made by the language need not mention the method at all.
         let name = &subject.name.text;
@@ -238,7 +248,7 @@ impl Walk {
             if call.open || call.site.class >= EvidenceClass::Inferred {
                 open.push(call.site.clone());
             }
-            let Some(step) = self.record(work, caller, id.clone(), call)? else {
+            let Some(step) = self.record(work, caller, id.clone(), call, distance, via)? else {
                 break;
             };
             steps.push(step);
@@ -306,8 +316,10 @@ impl Walk {
             let steps = match graph.entry(id.clone()) {
                 Entry::Occupied(o) => o.into_mut(),
                 Entry::Vacant(v) => v.insert(match need {
-                    Need::Callers => self.incoming(work, &id, distance + 1 < depth)?,
-                    Need::Callees => self.outgoing(work, &id)?,
+                    Need::Callers => {
+                        self.incoming(work, &id, distance + 1, depth, (certainty, class))?
+                    }
+                    Need::Callees => self.outgoing(work, &id, distance + 1, (certainty, class))?,
                     _ => unreachable!(),
                 }),
             };
@@ -315,7 +327,7 @@ impl Walk {
                 work.check_budget()?;
                 let path = (certainty.max(step.certainty), class.max(step.class));
                 let hit = self.hits.get_mut(&step.next).unwrap();
-                hit.depth = hit.depth.min(distance + 1);
+                debug_assert!(hit.depth <= distance + 1);
                 (hit.certainty, hit.class) = path.min((hit.certainty, hit.class));
                 if distance + 1 < depth {
                     queue.push_back((step.next.clone(), distance + 1, path));
@@ -345,41 +357,46 @@ impl Work<'_> {
         name: &str,
         depth: u64,
     ) -> Result<(Answer, Vec<Gap>), Stop> {
-        let mut found = self.subjects(name)?;
+        let mut subjects = vec![];
         let mut walk = Walk {
             left: self.most_results(),
             ..Default::default()
         };
-        if need == Need::Callees {
-            walk.add_gaps(self.file_gaps(
-                need,
-                &BTreeSet::from([name.to_owned()]),
-                BTreeSet::new(),
-            )?);
-        }
-        let start = match &found[..] {
-            [subject] => Some(identity(subject)),
-            _ => {
-                if need == Need::Callers {
-                    walk.add_gaps(self.coverage(name, &found, Need::References)?);
-                } else if found.len() > 1 {
-                    walk.add_gaps([Gap::SeveralSymbols]);
-                }
-                None
+        let traversed = (|| {
+            let mut found = self.subjects(name)?;
+            if need == Need::Callees {
+                walk.add_gaps(self.file_gaps(
+                    need,
+                    &BTreeSet::from([name.to_owned()]),
+                    BTreeSet::new(),
+                )?);
             }
-        };
-        if found.len() > walk.left {
-            walk.truncated = true;
-            found.truncate(walk.left);
-        }
-        walk.left -= found.len();
-        if let Some(start) = start {
-            walk.traverse(self, start, depth, need)?;
-        }
-        let subjects = found
-            .into_iter()
-            .map(symbol)
-            .collect::<Result<Vec<_>, _>>()?;
+            let start = match &found[..] {
+                [subject] => Some(identity(subject)),
+                _ => {
+                    if need == Need::Callers {
+                        walk.add_gaps(self.coverage(name, &found, Need::References)?);
+                    } else if found.len() > 1 {
+                        walk.add_gaps([Gap::SeveralSymbols]);
+                    }
+                    None
+                }
+            };
+            if found.len() > walk.left {
+                walk.truncated = true;
+                found.truncate(walk.left);
+            }
+            walk.left -= found.len();
+            for definition in found {
+                let subject = symbol(definition)?;
+                self.open_symbol(&subject)?;
+                subjects.push(subject);
+            }
+            if let Some(start) = start {
+                walk.traverse(self, start, depth, need)?;
+            }
+            Ok(())
+        })();
         let mut hits: Vec<_> = walk.hits.into_values().collect();
         hits.sort_by(|a, b| {
             (a.depth, &a.symbol.citation.path, a.symbol.name_at).cmp(&(
@@ -412,14 +429,15 @@ impl Work<'_> {
             gaps.push(limit("results"));
             walk.values.truncate(walk.left);
         }
-        let values = walk.values;
-        let symbols = subjects.iter().chain(hits.iter().map(|c| &c.symbol));
-        let calls = hits.iter().flat_map(|c| &c.sites).map(|s| &s.site);
-        self.check_citations(
-            symbols,
-            calls.chain(&values).map(|s| &s.citation),
-            &mut gaps,
-        )?;
+        let (mut values, mut checked_gaps) = (vec![], vec![]);
+        let checked = traversed.and_then(|()| {
+            for value in walk.values {
+                self.open(&value.citation)?;
+                values.push(value);
+            }
+            self.check_gaps(gaps, &mut checked_gaps)
+        });
+        self.finish_answer(checked, &mut checked_gaps)?;
         let answer = match need {
             Need::Callers => Answer::Callers {
                 subjects,
@@ -432,6 +450,6 @@ impl Work<'_> {
             },
             _ => unreachable!(),
         };
-        Ok((answer, gaps))
+        Ok((answer, checked_gaps))
     }
 }

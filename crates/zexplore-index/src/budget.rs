@@ -42,6 +42,8 @@ pub struct Budget(Arc<State>);
 
 struct State {
     until: Option<Instant>,
+    #[cfg(feature = "test-clock")]
+    now: Option<Box<dyn Fn() -> Instant + Send + Sync>>,
     cancelled: Option<Cancelled>,
     max_bytes: Option<u64>,
     bytes_read: AtomicU64,
@@ -59,6 +61,8 @@ impl Budget {
     ) -> Self {
         Self(Arc::new(State {
             until,
+            #[cfg(feature = "test-clock")]
+            now: None,
             cancelled,
             max_bytes,
             bytes_read: AtomicU64::new(0),
@@ -71,13 +75,30 @@ impl Budget {
         Self::new(until, None, None)
     }
 
+    /// Inject a deterministic clock before sharing this budget with workers.
+    #[cfg(feature = "test-clock")]
+    pub fn with_test_clock(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("set the clock before cloning")
+            .now = Some(Box::new(now));
+        self
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(feature = "test-clock")]
+        if let Some(now) = &self.0.now {
+            return now();
+        }
+        Instant::now()
+    }
+
     pub(crate) fn may_stop(&self) -> bool {
         self.0.until.is_some() || self.0.cancelled.is_some() || self.0.max_bytes.is_some()
     }
 
     pub(crate) fn remaining(&self, wait: Duration) -> Duration {
         self.0.until.map_or(wait, |until| {
-            until.saturating_duration_since(Instant::now()).min(wait)
+            until.saturating_duration_since(self.now()).min(wait)
         })
     }
 
@@ -99,7 +120,7 @@ impl Budget {
         {
             return Some(self.record(Stopped::Cancelled));
         }
-        if self.0.until.is_some_and(|until| Instant::now() >= until) {
+        if self.0.until.is_some_and(|until| self.now() >= until) {
             return Some(self.record(Stopped::Wall));
         }
         None

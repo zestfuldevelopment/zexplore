@@ -1,7 +1,7 @@
 //! EXP-ACC-003/005, EXP-COV-002/003, EXP-DET-002.
 use super::*;
 
-pub(super) fn callees_request(p: &Project, req: Value, depth: u64) -> Accepted {
+pub(in super::super) fn callees_request(p: &Project, req: Value, depth: u64) -> Accepted {
     let mut accepted = p.accepted(req);
     let Query::References { name, path } = accepted.query else {
         unreachable!()

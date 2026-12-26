@@ -3,7 +3,13 @@
 use super::*;
 
 impl Walk {
-    pub(super) fn outgoing(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
+    pub(super) fn outgoing(
+        &mut self,
+        work: &mut Work<'_>,
+        id: &Target,
+        distance: u64,
+        via: (Certainty, EvidenceClass),
+    ) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
         // TypeScript permits decorators on methods and accessors, not on
         // standalone functions (whose overloads can contain @doc comments).
@@ -48,7 +54,7 @@ impl Walk {
             if !work.is_current(&target.path) {
                 continue;
             }
-            let Some(step) = self.record(work, target.clone(), target, call)? else {
+            let Some(step) = self.record(work, target.clone(), target, call, distance, via)? else {
                 break;
             };
             steps.push(step);
