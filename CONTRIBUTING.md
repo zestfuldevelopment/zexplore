@@ -26,6 +26,8 @@ Owners are roles in the project's squad. So far the product crates hold types an
 
 **Build and test.** Follow [Check it alone](crates/zexplore-eval/README.md#check-it-alone), which works from a fresh clone with no account. It passes `--no-default-features` to leave out the tests in `crates/zexplore-eval/tests/session.rs` and `tests/study.rs`, because they start real sandboxes and need bubblewrap. On Linux with bubblewrap installed, `cargo test --workspace --locked` runs them too.
 
+**After a merge.** The `standalone` workflow runs [standalone.toml](standalone.toml) on a push to `main`, not on a pull request, so no check of a pull request shows its failure. Whoever merges a pull request looks at its run on `main` afterwards.
+
 **Lint and format.**
 
 ```sh

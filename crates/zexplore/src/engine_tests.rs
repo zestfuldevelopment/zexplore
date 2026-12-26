@@ -8,8 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zexplore_index::data;
-use zexplore_index::store::{Content, StoredFile, Writer};
-use zexplore_index::update::Updater;
+use zexplore_index::store::{Content, FORMAT, StoredFile, Writer};
+use zexplore_index::update::{Allowed, UpdateError, Updated, Updater};
 use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
@@ -22,12 +22,16 @@ mod held_outside;
 mod left_out;
 #[path = "members_tests.rs"]
 mod members;
+#[path = "../../zexplore-index/src/store/no_write.rs"]
+mod no_write;
 #[path = "passed_on_tests.rs"]
 mod passed_on;
 #[path = "passed_on_forms_tests.rs"]
 mod passed_on_forms;
 #[path = "records_tests.rs"]
 mod records;
+#[path = "../../zexplore-index/src/scratch.rs"]
+mod scratch;
 #[path = "search_tests.rs"]
 mod search;
 #[path = "type_places_tests.rs"]
@@ -71,7 +75,7 @@ fn unknown(reason: &str) -> Value {
 
 impl Project {
     fn empty(name: &str) -> Project {
-        Project::empty_in(&std::env::temp_dir(), name)
+        Project::empty_in(&scratch::dir(), name)
     }
     fn empty_in(base: &Path, name: &str) -> Project {
         // Tests run at the same time, and two may choose the same name.
@@ -133,6 +137,20 @@ impl Project {
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "git {args:?}: {error}");
         String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+
+    /// Indexes with the updater and resolver of the product, not with edges written by hand. Only
+    /// for a grant on the whole repository.
+    fn update(&self) -> Updated {
+        let updater = Updater {
+            worktree: Worktree {
+                root: self.engine.worktree.root.clone(),
+                grant: Scope::whole(),
+                outer_ignore_rules: String::new(),
+            },
+            index: self.engine.index.clone(),
+        };
+        updater.update(Default::default()).unwrap()
     }
 
     fn index(&self, edges: &[Value]) {
@@ -612,9 +630,67 @@ fn exp_fresh_004_a_file_that_changes_during_the_query_is_not_cited() {
     assert_eq!((subjects.len(), sites.len()), (1, 0));
     let stale = Gap::StaleFiles {
         paths: vec!["main.py".into()],
-        list_complete: true,
+        list_complete: false,
     };
     assert_eq!(gaps, [stale]);
+}
+
+/// EXP-FRESH-004: a file that is found to have changed after the comparison leaves the list of
+/// changed files incomplete, because the others are not compared again. Here it is found where it is
+/// cited, where a text search reads it, and where it is searched for a name.
+#[test]
+fn exp_fresh_004_a_change_found_during_the_query_leaves_the_list_incomplete() {
+    for (question, changed) in [
+        (definitions("parse_config"), "legacy.py"),
+        (search("parse_config"), "main.py"),
+        (in_file("parse_config", "config.py"), "main.py"),
+    ] {
+        let project = two_parsers("late");
+        let request = project.accepted(question.clone());
+        let edit = || project.write(changed, "\n");
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().unwrap();
+        let stale = Gap::StaleFiles {
+            paths: vec![changed.into()],
+            list_complete: false,
+        };
+        assert!(gaps.contains(&stale), "{question}: {gaps:?}");
+    }
+}
+
+/// EXP-FRESH-004, EXP-ISO-001: the same for a file that the request leaves out. It is read to see
+/// whether it exports the subject by default, or, with one symbol of the name, whether it may give
+/// the subject another one. It is not named, and the answer is not complete.
+#[test]
+fn exp_fresh_004_a_change_found_outside_the_requested_scope_is_counted() {
+    let load = "export function load() {}\n";
+    let by_default = "import { load } from \"../app/a\";\nexport default load;\n";
+    let other = "export const x = 1;\n";
+    let cases: [&[(&str, &str)]; 2] = [
+        // With two symbols of the name, nothing but the question of the default export reads it.
+        &[
+            ("app/a.ts", load),
+            ("app/b.ts", load),
+            ("lib/d.ts", by_default),
+        ],
+        &[("app/a.ts", load), ("lib/d.ts", other)],
+    ];
+    for (n, files) in cases.into_iter().enumerate() {
+        let project = records::resolved(&format!("late-outside-{n}"), files);
+        let question = with(references("load"), "scope", json!(["app"]));
+        let before = project.ask(question.clone());
+        assert!(!codes(&before).contains(&"stale_files".into()), "{n}");
+        let request = project.accepted(question);
+        let edit = || project.write("lib/d.ts", "export {};\n");
+        let answered = project.engine.run(&request, Instant::now(), edit);
+        let (_, _, gaps) = answered.ok().unwrap();
+        let stale = Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
+        };
+        assert!(gaps.contains(&stale), "{n}: {gaps:?}");
+        assert!(!format!("{gaps:?}").contains("lib"), "{n}: {gaps:?}");
+    }
 }
 
 /// EXP-FRESH-004, EXP-COV-002: a file passes the subject's module on, by a path that the resolver
@@ -652,7 +728,7 @@ fn exp_fresh_004_a_file_that_passes_a_module_on_and_changes_during_the_query_cou
         if bridge.starts_with("app") {
             let stale = Gap::StaleFiles {
                 paths: vec![bridge.into()],
-                list_complete: true,
+                list_complete: false,
             };
             assert!(gaps.contains(&stale), "{gaps:?}");
         } else {
@@ -1644,8 +1720,233 @@ fn exp_res_004_limits_end_the_work_and_are_named() {
     }
     assert_eq!(limited(json!({"results": 3})).status, Status::Complete);
     let late = limited(json!({"wall_ms": 0}));
-    assert_eq!(codes(&late), ["limit_reached"]);
+    assert_eq!(codes(&late), ["stale_files", "limit_reached"]);
     assert_eq!(late.completeness.unwrap().empty, Some(Empty::Unknown));
+}
+
+/// EXP-FRESH-004: the check of the files stops at its limit, so nothing is known of them. The
+/// answer says so whatever the index holds, also for a file that did change.
+#[test]
+fn exp_fresh_004_a_check_that_stops_at_its_limit_says_its_list_is_incomplete() {
+    let project = two_parsers("stopped");
+    project.write("legacy.py", "def parse_all(text):\n    return text\n");
+    let scoped = with(references("parse_config"), "scope", json!(["config.py"]));
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        in_file("parse_config", "config.py"),
+        scoped,
+        search("parse_config"),
+    ] {
+        let result = project.ask(with(request, "limits", json!({"wall_ms": 0})));
+        let unknown = Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
+        };
+        assert_eq!(gaps(&result), [unknown, limit("wall_ms")]);
+        assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
+        assert_eq!(result.completeness.unwrap().empty, Some(Empty::Unknown));
+    }
+    // A limit so large that no time can be added to now does not stop the check.
+    let result = project.ask(with(
+        definitions("parse_config"),
+        "limits",
+        json!({"wall_ms": u64::MAX}),
+    ));
+    assert!(!codes(&result).contains(&"limit_reached".into()));
+}
+
+/// EXP-FRESH-004, EXP-ISO-001: the check finished and the time was up before the question was
+/// answered. The changed files that it found are still named, and one outside the requested scope
+/// is not.
+#[test]
+fn exp_fresh_004_changed_files_that_were_found_are_named_when_the_time_is_up() {
+    const LIMIT: u64 = 2000;
+    let project = two_parsers("found");
+    let late = |request: Value| {
+        let request = with(request, "limits", json!({"wall_ms": LIMIT}));
+        let request = project.accepted(request);
+        let started = Instant::now();
+        let limit = std::time::Duration::from_millis(LIMIT);
+        let wait = || std::thread::sleep(limit.saturating_sub(started.elapsed()));
+        let answered = project.engine.run(&request, started, wait);
+        let (_, answer, gaps) = answered.ok().unwrap();
+        assert_eq!(answer, empty(Need::of(&request.query)));
+        gaps
+    };
+    // Nothing changed, so there is nothing to name.
+    assert_eq!(late(definitions("parse_config")), [limit("wall_ms")]);
+    project.write("legacy.py", "def parse_all(text):\n    return text\n");
+    let found = |paths: &[&str], list_complete| Gap::StaleFiles {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+        list_complete,
+    };
+    assert_eq!(
+        late(references("parse_config")),
+        [found(&["legacy.py"], true), limit("wall_ms")]
+    );
+    let scoped = with(references("parse_config"), "scope", json!(["config.py"]));
+    assert_eq!(late(scoped), [found(&[], false), limit("wall_ms")]);
+}
+
+/// EXP-FRESH-004: more files changed than one update may cover. The update publishes nothing, and
+/// a question names every one of them. A list that does not hold all of them says so.
+#[test]
+fn exp_fresh_004_after_a_refused_update_a_question_names_the_changed_files() {
+    let project = two_parsers("refused");
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: Scope::whole(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    updater.update(Allowed::default()).unwrap();
+    let up_to_two = Allowed {
+        files: Some(2),
+        ..Allowed::default()
+    };
+    project.write("config.py", "def parse_all(text):\n    return text\n");
+    project.write("new.py", CONFIG);
+    fs::remove_file(project.engine.worktree.root.join("legacy.py")).unwrap();
+    let refused = updater.update(up_to_two);
+    assert!(
+        matches!(refused, Err(UpdateError::TooMany(_))),
+        "{refused:?}"
+    );
+    let changed = Gap::StaleFiles {
+        paths: ["config.py", "legacy.py", "new.py"]
+            .map(String::from)
+            .into(),
+        list_complete: true,
+    };
+    for request in [
+        definitions("parse_config"),
+        references("parse_config"),
+        search("parse_config"),
+    ] {
+        let result = project.ask(request);
+        assert_eq!(result.status, Status::Partial);
+        assert_eq!(gaps(&result)[0], changed);
+    }
+    // More than a list holds.
+    for n in 0..LISTED {
+        project.write(&format!("more{n:02}.py"), "x = 1\n");
+    }
+    let result = project.ask(definitions("parse_config"));
+    let Gap::StaleFiles {
+        paths,
+        list_complete,
+    } = &gaps(&result)[0]
+    else {
+        panic!("{:?}", gaps(&result));
+    };
+    assert_eq!((paths.len(), *list_complete), (LISTED, false));
+}
+
+/// Puts `version` where the header of the one index of the project keeps its format version.
+fn set_format_of_the_index(project: &Project, version: u32) {
+    let entries = fs::read_dir(&project.engine.index).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let mut index = paths.filter(|path| path.extension().is_some_and(|e| e == "db"));
+    let (path, more) = (index.next().unwrap(), index.next());
+    assert_eq!(more, None);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[60..64].copy_from_slice(&version.to_be_bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+/// Every file in the location of the index, with its bytes.
+fn index_bytes(project: &Project) -> BTreeMap<PathBuf, Vec<u8>> {
+    let entries = fs::read_dir(&project.engine.index).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    paths
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
+/// EXP-RES-008: an index of a newer, an older or an unknown version is reported as such, with the
+/// version found, and no file is changed. An answer from it is never a verified empty one.
+#[test]
+fn exp_res_008_an_unusable_index_is_reported_with_the_version_found() {
+    let newer = FORMAT + 1;
+    for (name, format, version) in [
+        ("newer", newer, Some(newer)),
+        ("older", FORMAT - 1, Some(FORMAT - 1)),
+        ("unmarked", 0, None),
+    ] {
+        let project = two_parsers(name);
+        set_format_of_the_index(&project, format);
+        let before = index_bytes(&project);
+        for request in [
+            definitions("parse_config"),
+            references("parse_config"),
+            search("parse_config"),
+        ] {
+            let result = project.ask(request);
+            assert_eq!(gaps(&result), [Gap::UnusableIndex { version }], "{name}");
+            assert_eq!((result.status, &result.snapshot), (Status::Partial, &None));
+            let completeness = result.completeness.unwrap();
+            assert_eq!(completeness.empty, Some(Empty::Unknown));
+            let reason = match version {
+                Some(version) => json!({"code": "unusable_index", "version": version}),
+                None => json!({"code": "unusable_index"}),
+            };
+            assert_eq!(
+                serde_json::to_value(completeness.reasons).unwrap()[0],
+                reason
+            );
+        }
+        assert_eq!(before, index_bytes(&project), "{name}");
+    }
+}
+
+/// EXP-RES-008: the same without write access. Nothing can be built beside it, and the answer is
+/// not an empty one that is verified.
+#[test]
+fn exp_res_008_without_write_access_a_question_reports_the_version_found() {
+    let project = two_parsers("unusable-read-only");
+    let newer = FORMAT + 1;
+    set_format_of_the_index(&project, newer);
+    let before = index_bytes(&project);
+    let Some(read_only) = no_write::NoWrite::of(&project.engine.index, true) else {
+        return;
+    };
+    let result = project.ask(references("parse_config"));
+    let after = index_bytes(&project);
+    drop(read_only);
+    let found = Gap::UnusableIndex {
+        version: Some(newer),
+    };
+    assert_eq!(gaps(&result), [found]);
+    assert_eq!(result.completeness.unwrap().empty, Some(Empty::Unknown));
+    assert_eq!(before, after);
+}
+
+/// EXP-RES-008, EXP-ISO-001: the reason is about the caller's own index only. A caller with a
+/// limited grant has another one, and learns nothing of the one for the whole repository.
+#[test]
+fn exp_res_008_a_limited_grant_learns_nothing_of_another_index() {
+    let mut project = two_parsers("other-grant");
+    set_format_of_the_index(&project, FORMAT + 1);
+    let grant = Scope::paths(&["config.py"]).unwrap();
+    project.engine.worktree.grant = grant;
+    let updater = Updater {
+        worktree: Worktree {
+            root: project.engine.worktree.root.clone(),
+            grant: project.engine.worktree.grant.clone(),
+            outer_ignore_rules: String::new(),
+        },
+        index: project.engine.index.clone(),
+    };
+    project.engine.configuration = updater.configuration();
+    let result = project.ask(definitions("parse_config"));
+    let unknown = Gap::StaleFiles {
+        paths: vec![],
+        list_complete: false,
+    };
+    assert_eq!(gaps(&result), [unknown]);
 }
 
 /// The parser found the definition, and the resolver decided what the use refers to. Both versions
@@ -2078,4 +2379,243 @@ fn exp_fresh_001_an_import_of_a_folder_follows_its_files() {
     fs::remove_file(root.join("app/index.ts")).unwrap();
     update();
     assert_eq!(uses("app.ts"), 0);
+}
+
+/// EXP-PERF-001: each definition of a name has the files that use it looked at for a default export,
+/// and each file is parsed once in a question, however many definitions lead to it. The two `load`
+/// are similarly named. Each is called once in `b.ts`, and both calls are resolved. The two in
+/// namespaces are asked about again for their namespace.
+#[test]
+fn exp_perf_001_a_question_parses_a_file_once_for_its_default_export() {
+    let a = "export namespace One {\n  export function load() {}\n}\n\
+             export namespace Two {\n  export function load() {}\n}\n";
+    let b = "import { One, Two } from './a';\nOne.load();\nTwo.load();\nexport default function main() {}\n";
+    let project = records::resolved("parsed-once", &[("a.ts", a), ("b.ts", b)]);
+    PARSED_FOR_DEFAULT.take();
+    let result = project.ask(references("load"));
+    assert_eq!(subjects(&result), ["a.ts#One.load", "a.ts#Two.load"]);
+    assert_eq!(sites(&result), ["calls b.ts:2:5", "calls b.ts:3:5"]);
+    let mut parsed = PARSED_FOR_DEFAULT.take();
+    parsed.sort();
+    assert_eq!(parsed, ["a.ts", "b.ts"]);
+}
+
+/// EXP-PERF-001: what was parsed for one look answers the next one in the same question. `load` is
+/// no default export, and its namespace is. The look for the namespace finds that in the saved parse
+/// of `a.ts` and stops, so `b.ts`, which reaches it by an unresolved `default`, is not parsed.
+#[test]
+fn exp_perf_001_a_saved_parse_answers_for_the_namespace_as_well() {
+    let a = "namespace Tools {\n  export function load() {}\n}\nexport default Tools;\n";
+    let b = "export async function run() {\n  (await import('./a')).default.load();\n}\n";
+    let project = records::resolved("parsed-namespace", &[("a.ts", a), ("b.ts", b)]);
+    PARSED_FOR_DEFAULT.take();
+    let result = project.ask(references("load"));
+    assert_eq!(subjects(&result), ["a.ts#Tools.load"]);
+    assert_eq!(unresolved(&result).0, ["b.ts:2:33", "a.ts:4:16"]);
+    assert_eq!(PARSED_FOR_DEFAULT.take(), ["a.ts"]);
+}
+
+/// The questions of the three operations about `load`, over the whole repository and then limited to
+/// `src`.
+fn about_load(project: &Project) -> Vec<QueryResult> {
+    let questions = [definitions("load"), references("load"), search("load")];
+    let limited = questions.clone().map(|q| with(q, "scope", json!(["src"])));
+    let all = questions.into_iter().chain(limited);
+    all.map(|question| project.ask(question)).collect()
+}
+
+/// EXP-FRESH-002: until the index has taken up a changed `.gitignore` or `tsconfig.json`, a question
+/// whose scope contains the file is partial and names it. The update then parses nothing.
+#[test]
+fn exp_fresh_002_a_changed_ignore_or_settings_file_in_scope_is_named_until_the_update() {
+    let project = Project::empty("settings-in-scope");
+    for (path, text) in [
+        ("src/.gitignore", "*.tmp\n"),
+        ("src/tsconfig.json", "{}\n"),
+        ("src/load.ts", "export function load() {}\n"),
+        ("src/app.ts", "import { load } from \"./load\";\nload();\n"),
+    ] {
+        project.write(path, text);
+    }
+    project.git(&["init", "-q"]);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "one"]);
+    project.update();
+    let strict = "{\"compilerOptions\": {\"strict\": true}}\n";
+    for (path, text) in [
+        ("src/.gitignore", "*.tmp\n*.log\n"),
+        ("src/tsconfig.json", strict),
+    ] {
+        let before = about_load(&project);
+        for result in &before {
+            assert_eq!(result.status, Status::Complete, "{path}: {result:?}");
+        }
+        project.write(path, text);
+        let stale = Gap::StaleFiles {
+            paths: vec![path.into()],
+            list_complete: true,
+        };
+        for result in about_load(&project) {
+            assert_eq!(result.status, Status::Partial, "{path}");
+            assert_eq!(gaps(&result), std::slice::from_ref(&stale), "{path}");
+        }
+        assert_eq!(project.update().files_parsed, 0, "{path}");
+        for (result, before) in about_load(&project).iter().zip(&before) {
+            assert_eq!(result.status, Status::Complete, "{path}: {result:?}");
+            let digest = |r: &QueryResult| r.snapshot.clone().unwrap().configuration_digest;
+            assert_ne!(digest(result), digest(before), "{path}");
+        }
+    }
+}
+
+/// EXP-FRESH-002: Git switches to another revision, and the index takes it up, while a question is
+/// answered. The whole answer is about the generation that it started with: its snapshot, nothing
+/// that only the other revision has, and nothing from a file whose bytes are not the indexed ones.
+#[test]
+fn exp_fresh_002_a_revision_switched_during_a_query_gives_one_generation() {
+    let project = Project::empty("switched");
+    let call = "from config import load\nload()\n";
+    project.write("config.py", "def load():\n    return 1\n");
+    project.write("moved.py", call);
+    project.write("same.py", call);
+    project.git(&["init", "-q"]);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "one"]);
+    let first = project.git(&["rev-parse", "HEAD"]);
+    project.git(&["checkout", "-qb", "other"]);
+    project.write("moved.py", "from config import load\n\n\nload()\n");
+    project.write("added.py", call);
+    project.git(&["add", "."]);
+    project.git(&["commit", "-qm", "two"]);
+    project.git(&["checkout", "-q", &first]);
+    project.update();
+
+    let before = project.ask(references("load"));
+    assert_eq!(before.status, Status::Complete, "{before:?}");
+    let all = [
+        "imports moved.py:1:20",
+        "calls moved.py:2:1",
+        "imports same.py:1:20",
+        "calls same.py:2:1",
+    ];
+    assert_eq!(sites(&before), all);
+    let request = project.accepted(references("load"));
+    let switch = || {
+        project.git(&["checkout", "-q", "other"]);
+        project.update();
+    };
+    let answered = project.engine.run(&request, Instant::now(), switch);
+    let (snapshot, answer, gaps_found) = answered.ok().unwrap();
+    // The generation's digests and base. A cited file was found to have changed, so how the files
+    // compare with the commit is no longer known.
+    let (snapshot, then) = (snapshot.unwrap(), before.snapshot.clone().unwrap());
+    let generation = |s: &zexplore_index::snapshot::Snapshot| {
+        let digests = (s.digest.clone(), s.configuration_digest.clone());
+        (digests, s.base.clone())
+    };
+    assert_eq!(generation(&snapshot), generation(&then));
+    assert_eq!(snapshot.base.unwrap().revision, first);
+    assert_eq!(
+        (snapshot.content_state, snapshot.uncommitted_changes),
+        (ContentState::Unknown, None)
+    );
+    let Answer::References {
+        subjects,
+        sites: found,
+    } = answer
+    else {
+        unreachable!()
+    };
+    assert_eq!(subjects.len(), 1);
+    let found: Vec<_> = found
+        .iter()
+        .map(|s| (s.citation.path.as_str(), s.at.line))
+        .collect();
+    assert_eq!(found, [("same.py", 1), ("same.py", 2)]);
+    // `added.py` is new since the comparison and is not named, so the list is not complete.
+    let stale = Gap::StaleFiles {
+        paths: vec!["moved.py".into()],
+        list_complete: false,
+    };
+    assert_eq!(gaps_found, [stale]);
+
+    // The switch did happen, and the next answer is about the other revision.
+    let after = project.ask(references("load"));
+    assert_eq!(after.status, Status::Complete, "{after:?}");
+    let now = after.snapshot.clone().unwrap();
+    assert_ne!(now.digest, then.digest);
+    assert_ne!(now.base, then.base);
+    let new = [
+        "imports added.py:1:20",
+        "calls added.py:2:1",
+        "imports moved.py:1:20",
+        "calls moved.py:4:1",
+        "imports same.py:1:20",
+        "calls same.py:2:1",
+    ];
+    assert_eq!(sites(&after), new);
+}
+
+/// EXP-PLAT-002: two files whose names differ only in case, and two whose names are the composed and
+/// the decomposed spelling of one word, are cited apart where the host keeps both.
+#[test]
+fn exp_plat_002_two_spellings_that_both_exist_are_cited_apart() {
+    for (n, names) in [["Load", "load"], ["caf\u{e9}", "cafe\u{301}"]]
+        .into_iter()
+        .enumerate()
+    {
+        let project = Project::empty(&format!("spellings-{n}"));
+        // The definition stands on another line in each, so that neither passes for the other.
+        for (line, name) in names.iter().enumerate() {
+            let text = "\n".repeat(line) + "export function load() {}\n";
+            project.write(&format!("{name}.ts"), text);
+            let user = format!("import {{ load }} from \"./{name}\";\nload();\n");
+            project.write(&format!("use{line}.ts"), user);
+        }
+        let root = &project.engine.worktree.root;
+        let listed: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        let both = names
+            .iter()
+            .all(|name| listed.contains(&format!("{name}.ts")));
+        if !both {
+            // Linux keeps both pairs, and Windows the two spellings of the word.
+            let kept = cfg!(target_os = "linux") || (cfg!(windows) && n == 1);
+            assert!(!kept, "{listed:?}");
+            eprintln!("skipped: this host keeps one file for {names:?}");
+            continue;
+        }
+        project.git(&["init", "-q"]);
+        project.git(&["add", "."]);
+        project.git(&["commit", "-qm", "one"]);
+        project.update();
+
+        let cited = project.ask(definitions("load"));
+        assert_eq!(cited.status, Status::Complete, "{cited:?}");
+        let Some(Answer::Definitions { symbols }) = &cited.answer else {
+            unreachable!()
+        };
+        let mut found: Vec<_> = symbols
+            .iter()
+            .map(|s| (s.citation.path.clone(), s.citation.lines.first))
+            .collect();
+        found.sort();
+        let mut expected = [
+            (format!("{}.ts", names[0]), 1),
+            (format!("{}.ts", names[1]), 2),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
+        for (line, name) in names.iter().enumerate() {
+            let one = project.ask(in_file("load", &format!("{name}.ts")));
+            assert_eq!(one.status, Status::Complete, "{name}: {one:?}");
+            let uses = [
+                format!("imports use{line}.ts:1:10"),
+                format!("calls use{line}.ts:2:1"),
+            ];
+            assert_eq!(sites(&one), uses, "{name}");
+        }
+    }
 }

@@ -37,3 +37,18 @@ fn exp_cov_001_standalone_names_every_file_with_tests_that_it_leaves_out() {
         assert!(named, "standalone.toml does not name {file}");
     }
 }
+
+/// The workspace tests of the standalone check run in two commands, so that each has its own time
+/// limit (ZEXP-172). A package that one of them leaves out has a command of its own.
+#[test]
+fn exp_cov_001_standalone_tests_every_package_that_it_excludes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../standalone.toml");
+    let declared = fs::read_to_string(path).unwrap();
+    for rest in declared.split("\"--exclude\", \"").skip(1) {
+        let name = rest.split('"').next().unwrap();
+        let own = format!(
+            "[\"cargo\", \"test\", \"--locked\", \"--no-default-features\", \"--package\", \"{name}\"],"
+        );
+        assert!(declared.contains(&own), "no command tests {name}");
+    }
+}

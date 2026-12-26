@@ -23,7 +23,7 @@ use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zexplore_index::RULES;
 use zexplore_index::data::{identifiers, is_listed};
 use zexplore_index::snapshot::{ContentState, Sha256, Snapshot, WORKTREE_RULE};
@@ -53,6 +53,13 @@ pub struct Engine {
     /// Lets a test ask an index of everything under a narrower grant. No other build has this.
     #[cfg(test)]
     pub(crate) forces_a_grant_on_a_wider_index: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files that were parsed for their default export, so that a test can count them.
+    static PARSED_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Why there is no answer.
@@ -150,16 +157,15 @@ impl Engine {
         let defined_in = defined_in.transpose().map_err(bad_scope)?;
 
         // Nothing can be compared with the files, so no list of changed ones is complete.
-        let without_index = || {
-            let gap = Gap::StaleFiles {
-                paths: vec![],
-                list_complete: false,
-            };
-            Ok((None, empty(need), vec![gap]))
+        let not_compared = || Gap::StaleFiles {
+            paths: vec![],
+            list_complete: false,
         };
+        let without_index = || Ok((None, empty(need), vec![not_compared()]));
         let mut reader = match Reader::open(&self.index, &self.configuration) {
-            Err(OpenError::NoIndex | OpenError::Unusable { .. } | OpenError::Locked) => {
-                return without_index();
+            Err(OpenError::NoIndex | OpenError::Locked) => return without_index(),
+            Err(OpenError::Unusable { version }) => {
+                return Ok((None, empty(need), vec![Gap::UnusableIndex { version }]));
             }
             reader => reader?,
         };
@@ -170,34 +176,38 @@ impl Engine {
         };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        // What was indexed in a scope, and what is there now.
+        let until = accepted.limits.wall_ms.map(Duration::from_millis);
+        let until = until.and_then(|limit| started.checked_add(limit));
+        // A check that stops has no list of what is there, so nothing can be said about it.
+        let stopped = || {
+            let gaps = vec![not_compared(), limit("wall_ms")];
+            Ok((None, empty(need), gaps))
+        };
+        // What was indexed in a scope, and what is there now, or `None` if the time was up.
         let compare = |scope: &Scope, narrowed| {
             let files = files.iter().filter(|file| scope.contains(&file.path));
             let entry = |file: &StoredFile| (file.path.clone(), file.entry.clone());
             let indexed: BTreeMap<String, Entry> = files.clone().map(entry).collect();
             let record = |f: &StoredFile| (f.path.clone(), f.entry.clone(), f.check_record.clone());
             let mut known = Known::restore(scope.clone(), &context, files.map(record));
-            let listing = self.worktree.check(narrowed, &mut known);
-            let listing = listing.map_err(|e| match e {
-                ListError::Scope(e) => bad_scope(e),
-                ListError::Moving => {
+            match self.worktree.check_until(narrowed, &mut known, until) {
+                Ok(listing) => Ok(Some((indexed, listing))),
+                Err(ListError::Stopped) => Ok(None),
+                Err(ListError::Scope(e)) => Err(bad_scope(e)),
+                Err(ListError::Moving) => {
                     let text = "the repository kept changing, try again";
-                    Failed(FailureCode::ReadError, text.into())
+                    Err(Failed(FailureCode::ReadError, text.into()))
                 }
-                // Only a check with a time limit stops, and this one has none.
-                ListError::Stopped => {
-                    let text = "the time to compare the files with the index was up";
-                    Failed(FailureCode::ReadError, text.into())
-                }
-            })?;
-            Ok::<_, Failed>((indexed, listing))
+            }
         };
         let narrowed = accepted.scope.as_deref();
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
         if need == Need::References && narrowed.is_some() {
-            let (indexed, listing) = compare(grant, None)?;
+            let Some((indexed, listing)) = compare(grant, None)? else {
+                return stopped();
+            };
             let outside = |path: &str| grant.contains(path) && !scope.contains(path);
             let changed = changes(&indexed, &listing.entries);
             let mut skipped = not_indexed(&listing);
@@ -217,7 +227,9 @@ impl Engine {
                 || changed.keys().any(|path| outside(path) && !unread(path));
             elsewhere.indexed = indexed.into_iter().filter(|e| current(&e.0)).collect();
         }
-        let (indexed, listing) = compare(&scope, narrowed)?;
+        let Some((indexed, listing)) = compare(&scope, narrowed)? else {
+            return stopped();
+        };
 
         checked();
         let requested = narrowed.into_iter().flatten().chain(path);
@@ -229,7 +241,10 @@ impl Engine {
                 // The path of the target. It does not have to lie in the requested scope.
                 let only = std::slice::from_ref(path);
                 let at = grant.narrow(only).map_err(bad_scope)?;
-                is_file_or_directory(&compare(&at, Some(only))?.1, path)
+                let Some((_, there)) = compare(&at, Some(only))? else {
+                    return stopped();
+                };
+                is_file_or_directory(&there, path)
             };
             if !is_there {
                 missing.insert(path.clone());
@@ -246,16 +261,22 @@ impl Engine {
             listing,
             elsewhere,
             read: BTreeMap::new(),
+            default_exports: BTreeMap::new(),
             modules: OnceCell::new(),
             outside: OnceCell::new(),
             offering: BTreeMap::new(),
+            moved: Cell::new(false),
             limits: &accepted.limits,
             started,
         };
         // Each round that ends early has to add one changed file, so this ends.
         loop {
             let answered = match &accepted.query {
-                _ if work.is_late() => Ok((empty(need), vec![limit("wall_ms")])),
+                // The files were compared, so what was found to have changed is still named.
+                _ if work.is_late() => {
+                    let gaps = work.stale().into_iter().chain([limit("wall_ms")]);
+                    Ok((empty(need), gaps.collect()))
+                }
                 Query::Definitions { name, .. } | Query::References { name, .. } => {
                     work.answer(name, need)
                 }
@@ -263,6 +284,19 @@ impl Engine {
             };
             match answered {
                 Ok((answer, mut gaps)) => {
+                    // A file was found changed after the comparison, so others may have changed
+                    // too, and nothing compares them again. This comes last, because a change can
+                    // be found after the list of changed files was made.
+                    if work.moved.get() {
+                        let listed = gaps.iter_mut().find_map(|gap| match gap {
+                            Gap::StaleFiles { list_complete, .. } => Some(list_complete),
+                            _ => None,
+                        });
+                        match listed {
+                            Some(list_complete) => *list_complete = false,
+                            None => gaps.insert(0, not_compared()),
+                        }
+                    }
                     let snapshot = work.snapshot();
                     // Some causes have no path here, such as a recorded submodule that has no
                     // directory. Nothing is complete if it is not known which files there are.
@@ -276,6 +310,7 @@ impl Engine {
                 }
                 Err(Stop::Failed(failed)) => return Err(failed),
                 Err(Stop::Changed(path)) => {
+                    work.moved.set(true);
                     let text = format!("{path} was cited after it changed");
                     if !work.changed.insert(path) {
                         return Err(Failed(FailureCode::InternalError, text));
@@ -385,12 +420,17 @@ struct Work<'a> {
     changed: BTreeSet<String>,
     /// The bytes of the files that were opened.
     read: BTreeMap<String, Vec<u8>>,
+    /// Where each file that was looked at makes its default export. A common name has hundreds of
+    /// definitions, often many in one file, and each file is parsed once for all of them.
+    default_exports: BTreeMap<String, Vec<Range<Position>>>,
     /// The files as modules, in the language of the symbol.
     modules: OnceCell<Modules>,
     /// What [`Work::outside_imports`] found, once it was needed.
     outside: OnceCell<Vec<OutsideImport>>,
     /// What [`Work::modules_that_offer`] found, for a symbol and the file that offers it as well.
     offering: BTreeMap<(DefinitionKey, Option<String>), (Offering, bool)>,
+    /// Whether a file was found changed after the files were compared with the index.
+    moved: Cell<bool>,
     limits: &'a Limits,
     started: Instant,
 }
@@ -571,8 +611,18 @@ impl Work<'_> {
             || is_late(wall_ms, started),
             look,
         );
+        self.note_changes(&looked);
         let paths = files.into_iter().map(|(path, _)| path);
         paths.zip(looked).collect()
+    }
+
+    fn note_changes<T>(&self, looked: &[Looked<T>]) {
+        if looked
+            .iter()
+            .any(|looked| matches!(looked, Looked::Changed))
+        {
+            self.moved.set(true);
+        }
     }
 
     fn most_results(&self) -> usize {
@@ -645,17 +695,6 @@ impl Work<'_> {
         // This can find that more files changed, so it comes before the list of those.
         let unsupported = self.with_name(unsupported, names);
 
-        let entries = &self.listing.entries;
-        let unread = |path: &String| entries.get(path) == Some(&Entry::Unread);
-        let stale: Vec<String> = self
-            .changed
-            .iter()
-            .filter(|p| !unread(p))
-            .cloned()
-            .collect();
-        // Without Git, a file that is tracked and also ignored is not on the new list.
-        let all_listed = self.listing.git_error.is_none();
-
         skipped.extend(not_indexed(&self.listing));
         skipped.retain(|path| self.scope.contains(path));
         skipped.extend(self.missing.iter().cloned());
@@ -670,14 +709,7 @@ impl Work<'_> {
         let files = files.filter(|_| need != Need::Text);
         let macros = files.map(|(path, _)| path.clone()).collect();
 
-        let mut gaps = vec![];
-        if !stale.is_empty() || !all_listed || self.elsewhere.changed {
-            let (paths, total) = first(stale);
-            gaps.push(Gap::StaleFiles {
-                list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
-                paths,
-            });
-        }
+        let mut gaps: Vec<Gap> = self.stale().into_iter().collect();
         // Those that the request leaves out are counted and not named.
         let unnamed = self.elsewhere.skipped.difference(&skipped).count() as u64;
         let (paths, total) = first(skipped.into_iter().collect());
@@ -701,6 +733,20 @@ impl Work<'_> {
             total,
         });
         Ok(gaps)
+    }
+
+    /// The files that are not what was indexed, or `None` if none is known or suspected.
+    fn stale(&self) -> Option<Gap> {
+        let entries = &self.listing.entries;
+        let unread = |path: &&String| entries.get(*path) == Some(&Entry::Unread);
+        let stale = self.changed.iter().filter(|path| !unread(path));
+        // Without Git, a file that is tracked and also ignored is not on the new list.
+        let all_listed = self.listing.git_error.is_none();
+        let (paths, total) = first(stale.cloned().collect());
+        (total > 0 || !all_listed || self.elsewhere.changed).then_some(Gap::StaleFiles {
+            list_complete: all_listed && !self.elsewhere.changed && paths.len() as u64 == total,
+            paths,
+        })
     }
 
     /// Searches unsupported files for the names as text. This is a hint for the reader. It can miss
@@ -892,21 +938,28 @@ impl Work<'_> {
                 if grammar.language() != Language::TypeScript {
                     continue;
                 }
-                let outside;
-                let bytes = match self.elsewhere.indexed.get(&path) {
-                    Some(Entry::File { sha256 }) => {
-                        outside = self.engine.worktree.bytes(&path, sha256);
-                        // One that changed meanwhile may export it now.
-                        let Some(bytes) = &outside else {
-                            return Ok(true);
-                        };
-                        bytes
-                    }
-                    // A changed file outside keeps the answer from being complete anyway.
-                    _ if !self.scope.contains(&path) => return Ok(true),
-                    _ => self.bytes(&path)?,
-                };
-                let mut exported = default_exports(grammar, bytes).into_iter();
+                if !self.default_exports.contains_key(&path) {
+                    let outside;
+                    let bytes = match self.elsewhere.indexed.get(&path) {
+                        Some(Entry::File { sha256 }) => {
+                            outside = self.engine.worktree.bytes(&path, sha256);
+                            // One that changed meanwhile may export it now.
+                            let Some(bytes) = &outside else {
+                                self.moved.set(true);
+                                return Ok(true);
+                            };
+                            bytes
+                        }
+                        // A changed file outside keeps the answer from being complete anyway.
+                        _ if !self.scope.contains(&path) => return Ok(true),
+                        _ => self.bytes(&path)?,
+                    };
+                    let found = default_exports(grammar, bytes);
+                    #[cfg(test)]
+                    PARSED_FOR_DEFAULT.with_borrow_mut(|parsed| parsed.push(path.clone()));
+                    self.default_exports.insert(path.clone(), found);
+                }
+                let mut exported = self.default_exports[&path].iter().cloned();
                 if exported.any(|place| places.range(place).next().is_some()) {
                     return Ok(true);
                 }
@@ -1099,6 +1152,7 @@ impl Work<'_> {
                 }
             },
         );
+        self.note_changes(&looked);
         for ((path, _), looked) in files.iter().zip(looked) {
             let places = match looked {
                 Looked::At(Some(Ok(places))) => places,

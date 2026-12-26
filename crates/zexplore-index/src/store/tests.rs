@@ -1,8 +1,13 @@
+#[path = "no_write.rs"]
+mod no_write;
+
 use super::place::{APPLICATION_ID, lock_path};
 use super::*;
 use crate::snapshot::{ContentState, WORKTREE_RULE};
+use no_write::NoWrite;
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime};
@@ -14,14 +19,16 @@ impl Dir {
         // Tests run at the same time, so the name alone does not keep them apart.
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(format!("zx-store-{process}-{n}-{name}"));
+        let dir = crate::scratch::dir().join(format!("zx-store-{process}-{n}-{name}"));
         fs::create_dir(&dir).unwrap();
         Dir(dir)
     }
     pub(super) fn index(&self, more: &str) -> PathBuf {
+        Dir::index_in(&self.0, more)
+    }
+    pub(super) fn index_in(dir: &Path, more: &str) -> PathBuf {
         let digest = configuration();
-        self.0
-            .join(format!("index-v{FORMAT}-{}{more}.db", digest.as_str()))
+        dir.join(format!("index-v{FORMAT}-{}{more}.db", digest.as_str()))
     }
     /// The files and their bytes.
     fn all(&self) -> BTreeMap<String, Vec<u8>> {
@@ -242,6 +249,63 @@ fn exp_res_006_the_lock_shows_use_until_the_index_is_closed() {
     assert!(matches!(blocked, Err(OpenError::Locked)), "{blocked:?}");
 }
 
+/// An index at `dir` that holds generation 2 only in its `-wal` file, as after a killed writer. A
+/// process that reads the main file alone gets generation 1, without any error.
+fn generation_2_beside_the_main_file(dir: &Dir) {
+    let live = Dir::new("live");
+    writer(&live)
+        .publish(&snapshot("1"), None, nothing)
+        .unwrap();
+    let mut open = writer(&live);
+    open.publish(&snapshot("2"), None, nothing).unwrap();
+    for suffix in ["", "-wal"] {
+        fs::copy(
+            beside(&live.index(""), suffix),
+            beside(&dir.index(""), suffix),
+        )
+        .unwrap();
+    }
+}
+
+/// The control for the removal tests: what the lock prevents. An opener that does not hold it stops
+/// between finding the index and opening it, or between opening and reading it. The index is
+/// removed, and the opener goes on. On Linux it gets no right answer. What the other hosts do is
+/// written to the log.
+#[test]
+fn exp_res_006_without_the_lock_a_removal_fails_a_paused_opener() {
+    for opened_before in [false, true] {
+        let dir = Dir::new("no-lock");
+        generation_2_beside_the_main_file(&dir);
+        let index = dir.index("");
+        let open = || connect(&index, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT);
+        let early = opened_before.then(|| open().unwrap());
+        let refused = ["", "-wal", "-shm"].into_iter().find_map(|suffix| {
+            let removed = fs::remove_file(beside(&index, suffix));
+            removed
+                .err()
+                .filter(|e| e.kind() != std::io::ErrorKind::NotFound)
+        });
+        let answer = early
+            .map_or_else(open, Ok)
+            .and_then(|db| generation(&db))
+            .map(|found| found.map(|(number, _)| number));
+        let point = if opened_before {
+            "opened, not read"
+        } else {
+            "found, not opened"
+        };
+        // Not `eprintln!`, which the test harness keeps to itself when a test passes.
+        let _ = writeln!(
+            std::io::stderr(),
+            "no lock, {point}: removal refused {refused:?}, answer {answer:?}"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(refused.is_none(), "{refused:?}");
+            assert!(!matches!(answer, Ok(Some(2))), "{point}: {answer:?}");
+        }
+    }
+}
+
 #[test]
 fn exp_res_006_an_index_removed_during_the_wait_is_gone() {
     let dir = Dir::new("removed");
@@ -302,33 +366,25 @@ fn exp_res_006_last_use_advances_at_most_once_a_day() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn exp_res_006_a_read_only_location_gains_no_file() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only");
     writer(&dir).publish(&snapshot("1"), None, nothing).unwrap();
     let lock = lock_path(&dir.index(""));
-    let set = |mode| {
-        for file in fs::read_dir(&dir.0).unwrap() {
-            fs::set_permissions(file.unwrap().path(), PermissionsExt::from_mode(mode)).unwrap();
-        }
-        fs::set_permissions(
-            &dir.0,
-            PermissionsExt::from_mode(mode | (mode & 0o400) >> 2),
-        )
-        .unwrap();
-    };
+    // Old enough that a user who may write would move it forward.
+    let then = SystemTime::now() - Duration::from_secs(48 * 3600);
+    let last_use = || fs::metadata(&lock).unwrap().modified().unwrap();
     for with_lock in [true, false] {
-        fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
-        if !with_lock {
+        if with_lock {
+            let file = File::options().write(true).open(&lock).unwrap();
+            file.set_modified(then).unwrap();
+        } else {
             fs::remove_file(&lock).unwrap();
         }
-        set(0o400);
-        if File::create(dir.0.join("probe")).is_ok() {
-            eprintln!("skipped: this user can write to a read-only directory");
+        let set_to = with_lock.then(last_use);
+        let Some(_read_only) = NoWrite::of(&dir.0, true) else {
             return;
-        }
+        };
         let before = dir.all();
         let mut reader = Reader::open(&dir.0, &configuration()).unwrap();
         assert_eq!(reader.view().unwrap().number, 1);
@@ -340,26 +396,21 @@ fn exp_res_006_a_read_only_location_gains_no_file() {
         let refused = Writer::open(&dir.0, &configuration());
         assert!(matches!(refused, Err(OpenError::ReadOnly)), "{refused:?}");
         assert_eq!(dir.all(), before);
+        assert_eq!(with_lock.then(last_use), set_to, "the time of last use");
     }
-    fs::set_permissions(&dir.0, PermissionsExt::from_mode(0o700)).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn exp_res_008_without_write_access_the_version_found_is_reported() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new("read-only-version");
     sqlite_file(&dir.index(""), APPLICATION_ID, FORMAT + 1);
     let before = dir.all();
-    let allow = |mode| fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
-    allow(0o500);
-    if File::create(dir.0.join("probe")).is_ok() {
-        eprintln!("skipped: this user can write to a read-only directory");
+    let Some(read_only) = NoWrite::of(&dir.0, false) else {
         return;
-    }
+    };
     let build = Writer::open(&dir.0, &configuration()).map(drop);
     let (read, after) = (read(&dir).map(drop), dir.all());
-    allow(0o700);
+    drop(read_only);
     for found in [read, build] {
         assert!(
             matches!(found, Err(OpenError::Unusable { version: Some(v) }) if v == FORMAT + 1),

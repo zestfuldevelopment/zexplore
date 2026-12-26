@@ -26,7 +26,7 @@ impl Dir {
     fn new(files: &[(&str, &str)]) -> Dir {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (process, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = Dir(std::env::temp_dir().join(format!("zx-update-{process}-{n}")));
+        let dir = Dir(crate::scratch::dir().join(format!("zx-update-{process}-{n}")));
         fs::create_dir_all(dir.0.join("files")).unwrap();
         for (path, text) in files {
             dir.write(path, text);
@@ -659,6 +659,57 @@ fn exp_perf_002_no_edit_parses_nothing_and_one_edit_parses_one_file() {
         &dir.clean(Scope::whole()),
         "one edit",
     );
+}
+
+/// EXP-PERF-002: the references that are resolved again are counted apart from the files that are
+/// parsed. An update says how many files it resolved again, and the index's edges say how many
+/// references those files have.
+#[test]
+fn exp_perf_002_the_references_resolved_again_are_counted() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    // Each file with code and the number of references that are written in it.
+    let references = || -> Vec<(String, u32)> {
+        let [path] = &databases(&updater.index)[..] else {
+            panic!("not one index");
+        };
+        let db = rusqlite::Connection::open(path).unwrap();
+        let sql = "SELECT path, count(edge.file) FROM file LEFT JOIN edge ON edge.file = file.id
+             WHERE path LIKE '%.py' GROUP BY path ORDER BY path";
+        let mut find = db.prepare(sql).unwrap();
+        let rows = find.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    // Counted from the source: an import is one, and so is a call.
+    let each = [
+        ("app/__init__.py", 1),
+        ("app/config.py", 0),
+        ("app/legacy.py", 0),
+        ("app/migrate.py", 2),
+        ("app/plugin.py", 1),
+        ("app/service.py", 2),
+    ]
+    .map(|(path, count)| (path.to_owned(), count));
+    let all: u32 = each.iter().map(|(_, count)| count).sum();
+
+    let first = updater.update(ANY).unwrap();
+    assert_eq!((first.files_parsed, first.files_resolved), (6, 6));
+    assert_eq!(references(), each);
+
+    // Without an edit no file is resolved again, and so no reference.
+    let again = updater.update(ANY).unwrap();
+    assert_eq!((again.files_parsed, again.files_resolved), (0, 0));
+
+    // One file is edited. All six are resolved again, so all their references are, and all of them
+    // stand in files that were not parsed.
+    dir.write(
+        "app/config.py",
+        "# moved down\ndef parse_config(text):\n    return text\n",
+    );
+    let edited = updater.update(ANY).unwrap();
+    assert_eq!((edited.files_parsed, edited.files_resolved), (1, 6));
+    assert_eq!(references(), each);
+    assert_eq!(all, 6);
 }
 
 /// The edges of the file say the same before and after: "the first function here calls that one".
