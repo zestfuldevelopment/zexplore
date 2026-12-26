@@ -8,7 +8,7 @@ use crate::facts::{
 };
 
 pub(super) fn walk(b: &mut Builder, node: Node, scope: ScopeId, depth: u32) {
-    visit(b, node, scope, depth, None);
+    visit(b, node, scope, depth, None, false);
 }
 
 /// The declaration under `export` or `declare`. A bare `namespace A {}` is an expression to the
@@ -228,7 +228,7 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
                 }
             }
             b.signatures = std::mem::take(&mut signatures);
-            visit(b, *child, scope, depth, start);
+            visit(b, *child, scope, depth, start, false);
             start = None;
             b.signatures.clear();
         }
@@ -240,23 +240,28 @@ fn walk_children(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first:
     }
 }
 
-fn visit(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, start: Option<u32>) {
+fn is_class(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "class_declaration" | "abstract_class_declaration" | "class"
+    )
+}
+
+fn visit(
+    b: &mut Builder,
+    node: Node,
+    scope: ScopeId,
+    depth: u32,
+    start: Option<u32>,
+    on_export: bool,
+) {
     if depth > MAX_DEPTH {
         b.cut_off();
         return;
     }
     let d = depth + 1;
     let first = start.unwrap_or_else(|| line_of(node));
-    if matches!(
-        node.kind(),
-        "class_declaration" | "abstract_class_declaration" | "class"
-    ) {
-        // In `@dec export default class {}` the decorator belongs to
-        // the export, whether or not the class has a name.
-        let on_export = start.is_some()
-            && node.parent().is_some_and(|p| {
-                p.kind() == "export_statement" && p.child_by_field_name("decorator").is_some()
-            });
+    if is_class(node) {
         metadata_types(b, node, on_export);
     }
     let name = node.child_by_field_name("name");
@@ -843,14 +848,22 @@ fn variable(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32)
     }
 }
 
+fn decorated(node: Node) -> bool {
+    #[cfg(test)]
+    tests::step();
+    node.child_by_field_name("decorator").is_some()
+}
+
 /// With emitDecoratorMetadata a member annotation can refer to a value.
 /// One decorator anywhere on this class keeps all its member annotations
 /// open. Look only at signatures, never at a body, initializer or heritage.
 fn metadata_types(b: &mut Builder, class: Node, on_export: bool) {
+    if b.metadata_classes.contains(&class.id()) {
+        return;
+    }
     let Some(body) = class.child_by_field_name("body") else {
         return;
     };
-    let decorated = |n: Node| n.child_by_field_name("decorator").is_some();
     let mut has_decorator = on_export || decorated(class);
     let mut types = Vec::new();
     for member in children(body) {
@@ -868,8 +881,14 @@ fn metadata_types(b: &mut Builder, class: Node, on_export: bool) {
     if has_decorator {
         // Include nested arguments, unions and qualified type names.
         while let Some(node) = types.pop() {
+            #[cfg(test)]
+            tests::step();
             if node.kind() == "type_identifier" {
                 b.facts.metadata_types.insert(Builder::position(node));
+            } else if is_class(node) {
+                // A computed key can contain a class. This walk already
+                // covers all its annotations, including nested classes.
+                b.metadata_classes.insert(node.id());
             }
             types.extend(children(node));
         }
@@ -934,6 +953,9 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
         let before = b.facts.definitions.len();
         let mut cursor = node.walk();
         let default = node.children(&mut cursor).find(|c| c.kind() == "default");
+        // In `@dec export default class {}` the decorator belongs to the
+        // export. Looking up the parent at the class would walk from the root.
+        let on_export = decorated(node);
         b.merged_into = None;
         for child in children(node) {
             match child.kind() {
@@ -969,7 +991,7 @@ fn export(b: &mut Builder, node: Node, scope: ScopeId, depth: u32, first: u32) {
                     });
                 }
                 "decorator" => walk(b, child, scope, depth),
-                _ => visit(b, child, scope, depth, Some(first)),
+                _ => visit(b, child, scope, depth, Some(first), on_export),
             }
         }
         // What this statement declared at this level is exported.
@@ -2008,5 +2030,61 @@ fn import(b: &mut Builder, node: Node, scope: ScopeId) {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Grammar, on_this_thread, on_walker_thread};
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn step() {
+        STEPS.set(STEPS.get() + 1);
+    }
+
+    /// Count decorator lookups and annotation nodes on the walker thread.
+    fn measure(source: String) -> (crate::facts::FileFacts, usize) {
+        on_walker_thread(|| {
+            STEPS.set(0);
+            let facts = on_this_thread(Grammar::TypeScript, source.as_bytes());
+            assert_eq!(facts.gaps, Default::default());
+            (facts, STEPS.get())
+        })
+    }
+
+    /// EXP-COV-002. Tree-sitter starts at the root to find a parent.
+    /// Getting the flag directly from the export costs one lookup there
+    /// and one on the class regardless of namespace depth.
+    #[test]
+    fn exp_cov_002_metadata_work_grows_linearly_in_nested_namespaces() {
+        for depth in [32, 64] {
+            let (facts, steps) = measure(format!(
+                "{}{}",
+                "namespace N { export class C {} ".repeat(depth),
+                " }".repeat(depth)
+            ));
+            assert_eq!(facts.exports.len(), depth);
+            assert_eq!(steps, 2 * depth);
+        }
+    }
+
+    /// The grammar accepts a class inside a computed key in a type
+    /// even though tsc rejects the nested decorators (TS1206).
+    #[test]
+    fn exp_cov_002_metadata_visits_nested_class_annotations_once() {
+        let count = |depth| {
+            let (facts, steps) = measure(format!(
+                "class Root {{ {}Parser{} }}",
+                "@dec field!: { [(class { static readonly key = 'x'; ".repeat(depth),
+                " }).key]: Parser };".repeat(depth)
+            ));
+            assert_eq!(facts.metadata_types.len(), depth);
+            steps
+        };
+        assert_eq!(count(64), 2 * count(32));
     }
 }
