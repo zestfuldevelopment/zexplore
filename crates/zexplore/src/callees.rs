@@ -149,27 +149,6 @@ impl Walk {
         }
         work.check_budget()
     }
-
-    fn may_replace_constructor(
-        &mut self,
-        work: &Work<'_>,
-        class: &StoredDefinition,
-    ) -> Result<bool, Stop> {
-        work.check_budget()?;
-        // A write can come from outside the question, via an alias or a
-        // subclass. Look once per language across the grant. Only the local
-        // class name is cited, never the file that may have changed the hook.
-        let language = grammar(&class.path)?.language();
-        let writes = match self.constructor_writes.entry(language) {
-            Entry::Occupied(e) => *e.get(),
-            Entry::Vacant(e) => *e.insert(work.view.writes_constructor(|path| {
-                work.engine.worktree.grant.contains(path)
-                    && Grammar::from_path(path).is_some_and(|g| g.language() == language)
-            })?),
-        };
-        work.check_budget()?;
-        Ok(writes)
-    }
 }
 
 // Accept a bare or dotted name, optionally called with simple literal arguments.

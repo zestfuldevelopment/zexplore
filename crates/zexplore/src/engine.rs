@@ -1573,6 +1573,11 @@ impl Work<'_> {
         {
             return Ok(false);
         }
+        self.indexed_type_only(site)
+    }
+
+    /// The caller has checked that the file is current within the grant.
+    fn indexed_type_only(&mut self, site: &StoredSite) -> Result<bool, Stop> {
         let Some(types) = &mut self.caller_types else {
             return Ok(false);
         };

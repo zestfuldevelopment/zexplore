@@ -163,6 +163,27 @@ impl Walk {
         Ok(())
     }
 
+    fn may_replace_constructor(
+        &mut self,
+        work: &Work<'_>,
+        subject: &StoredDefinition,
+    ) -> Result<bool, Stop> {
+        work.check_budget()?;
+        // A write can come from outside the question, via an alias or a
+        // subclass. Look once per language across the grant. Both directions
+        // cite only the in-scope definition or value use.
+        let language = grammar(&subject.path)?.language();
+        let writes = match self.constructor_writes.entry(language) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => *e.insert(work.view.writes_constructor(|path| {
+                work.engine.worktree.grant.contains(path)
+                    && Grammar::from_path(path).is_some_and(|g| g.language() == language)
+            })?),
+        };
+        work.check_budget()?;
+        Ok(writes)
+    }
+
     /// Read and cite each incoming edge once, even if a better path later
     /// needs to follow it again.
     fn incoming(
@@ -230,15 +251,29 @@ impl Walk {
             if site.kind != EdgeKind::References {
                 continue;
             }
-            if work.is_current(&site.path) && !work.type_only(&site)? {
+            let local = work.is_current(&site.path);
+            if !local && !work.elsewhere.indexed.contains_key(&site.path) {
+                continue;
+            }
+            // A stored function can become an implicit caller's target even
+            // at the last step, where normal cross-scope calls need no gap.
+            let hook = matches!(subject.kind, SymbolKind::Function | SymbolKind::Method)
+                && self.may_replace_constructor(work, &subject)?;
+            if (!local && !follow && !hook) || work.indexed_type_only(&site)? {
+                continue;
+            }
+            if local {
+                if hook {
+                    self.mark_open(&site.path, site.name.at);
+                }
                 self.values.push(reference(id.clone(), site)?);
-            } else if follow
-                && !work.scope.contains(&site.path)
-                && let Some(whole) = work.whole.as_mut()
-                && whole.is_current(&site.path)
-                && !whole.type_only(&site)?
-            {
-                self.outside.insert((site.path, site.name.at));
+            } else {
+                if hook {
+                    self.mark_open(&subject.path, subject.name.at);
+                }
+                if follow {
+                    self.outside.insert((site.path, site.name.at));
+                }
             }
         }
         work.check_budget()?;

@@ -955,3 +955,114 @@ fn exp_iso_001_withheld_intermediate_caller_is_indistinguishable_from_missing() 
 
 #[path = "call_scope_tests.rs"]
 mod scope;
+
+/// EXP-COV-002, EXP-ACC-003. setup calls helper, never helper_line. make
+/// calls Shape, which runs setup through a hook, without naming setup.
+#[test]
+fn exp_cov_002_stored_constructor_value() {
+    for change in [
+        "S = Shape\nS.__init__ = setup",
+        "Shape.__init__ = setup",
+        "setattr(Shape, '__init__', setup)",
+    ] {
+        let patch = format!(
+            "from shape import Shape\ndef helper(): pass\ndef helper_line(): pass\ndef setup(self): helper()\n{change}\n"
+        );
+        let p = resolved(
+            "stored-constructor",
+            &[
+                (
+                    "shape.py",
+                    "class Shape: pass\ndef make(): return Shape()\n",
+                ),
+                ("patch.py", &patch),
+            ],
+        );
+        for (name, depth) in [("helper", 2), ("setup", 1)] {
+            let r = ask(&p, references(name), depth);
+            assert_eq!(r.status, Status::Partial, "{change} {name} {:?}", gaps(&r));
+            let at = Position {
+                line: patch.lines().count() as u32,
+                column: change.lines().last().unwrap().find("setup").unwrap() as u32 + 1,
+            };
+            assert!(
+                gaps(&r)
+                    .iter()
+                    .any(|g| matches!(g,Gap::UnresolvedSites{sites,..}
+                if sites.iter().any(|s| s.citation.path=="patch.py" && s.at==at))),
+                "{change} {name} {:?}",
+                gaps(&r)
+            );
+        }
+    }
+}
+
+/// EXP-ISO-001. The value in patch.py can turn make into a caller in scope.
+/// A grant excluding the patch must reveal neither the write nor its effect.
+#[test]
+fn exp_iso_001_stored_constructor_outside_scope() {
+    let files = [
+        (
+            "shape.py",
+            "class Shape: pass\ndef make(): return Shape()\ndef setup(self): pass\ndef setup_line(self): pass\n",
+        ),
+        (
+            "patch.py",
+            "from shape import Shape, setup\nS = Shape\nS.__init__ = setup\n",
+        ),
+    ];
+    let mut p = resolved("outside-constructor", &files);
+    let req = with(references("setup"), "scope", json!(["shape.py"]));
+    let r = ask(&p, req, 1);
+    assert_eq!(r.status, Status::Partial);
+    assert!(!serde_json::to_string(&r).unwrap().contains("patch.py"));
+    assert!(
+        gaps(&r)
+            .iter()
+            .any(|g| matches!(g, Gap::UnresolvedSites{sites,..}
+        if sites.iter().any(|s| s.citation.path == "shape.py" && s.at.line == 3)))
+    );
+    let granted = Scope::paths(&["shape.py"]).unwrap();
+    p.force_a_grant_on_a_wider_index(granted);
+    let r = ask(&p, references("setup"), 1);
+    assert_eq!(r.status, Status::Complete, "{:?}", gaps(&r));
+}
+
+/// EXP-FRESH-004. A plain value use alone is insufficient. A hook write
+/// elsewhere in the grant changes its coverage until the write is removed.
+#[test]
+fn exp_fresh_004_stored_constructor_changed_elsewhere() {
+    let p = resolved(
+        "changed-constructor",
+        &[
+            (
+                "shape.py",
+                "class Shape: pass\ndef setup(self): pass\nsaved = setup\n",
+            ),
+            ("patch.py", "from shape import Shape, saved\n"),
+        ],
+    );
+    let req = with(references("setup"), "scope", json!(["shape.py"]));
+    for (write, status) in [
+        ("", Status::Complete),
+        ("Shape.__init__ = saved", Status::Partial),
+        ("", Status::Complete),
+    ] {
+        p.write(
+            "patch.py",
+            format!("from shape import Shape, saved\n{write}\n"),
+        );
+        p.update();
+        let r = ask(&p, req.clone(), 1);
+        assert_eq!(r.status, status, "{write} {:?}", gaps(&r));
+        if status == Status::Partial {
+            assert!(!serde_json::to_string(&r).unwrap().contains("patch.py"));
+            assert!(
+                gaps(&r)
+                    .iter()
+                    .any(|g| matches!(g,Gap::UnresolvedSites{sites,..}
+                if sites.iter().any(|s| s.citation.path=="shape.py" && s.at.line==3)))
+            );
+        }
+    }
+}
