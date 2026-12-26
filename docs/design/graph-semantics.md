@@ -346,6 +346,7 @@ The evidence class of a path is its weakest edge, in the order of the table.
 - An alias leads to the symbol it names. It never adds a result.
 - A result is `certain` when some path within the depth uses only edges whose `to` is the next symbol. It is `possible` when every path needs a candidate.
 - Paths ignore calling context. If two functions pass different values to one helper, both are possible callers of either value.
+- A walk stopped by a limit returns only hits with checked paths. Every returned hit has its smallest depth. The full walk can find stronger evidence or more hits, sites and value uses.
 
 **Path** (EXP-ACC-007) follows calls from one symbol to another. Each step cites the call site, names the next symbol and records whether that step is certain or possible. Passing a function as a value adds no call.
 

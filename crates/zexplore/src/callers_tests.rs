@@ -2,7 +2,7 @@ use super::*;
 use crate::result::{Caller, Certainty};
 use records::resolved;
 
-fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
+pub(super) fn callers_request(project: &Project, request: Value, depth: u64) -> Accepted {
     let mut accepted = project.accepted(request);
     let Query::References { name, path } = accepted.query else {
         unreachable!()
@@ -511,8 +511,7 @@ fn exp_acc_005_callers_against_every_label() {
 
 /// The direct dynamic call is possible. The longer path through middle
 /// is certain and upgrades outer as well, one level later.
-#[test]
-fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
+pub(super) fn paths_with_different_certainty() -> Project {
     let code = "def parse(): pass\ndef middle(): parse()\ndef run(f): f(); middle()\ndef outer(): run(parse)\n";
     let call = |from: &str, line, column, name: &str, rest| {
         edge(
@@ -540,7 +539,12 @@ fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
             exact("a.py#parse"),
         ),
     ];
-    let p = Project::new("longer", &[("a.py", code)], &edges);
+    Project::new("longer", &[("a.py", code)], &edges)
+}
+
+#[test]
+fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
+    let p = paths_with_different_certainty();
     for depth in 1..=3 {
         let result = ask(&p, references("parse"), depth);
         assert_eq!(result.status, Status::Partial);

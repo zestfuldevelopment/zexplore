@@ -95,7 +95,10 @@ enum Stop {
 
 impl<E: Into<Failed>> From<E> for Stop {
     fn from(error: E) -> Stop {
-        Stop::Failed(error.into())
+        match error.into() {
+            Failed::Stopped => Stop::Budget,
+            failed => Stop::Failed(failed),
+        }
     }
 }
 
@@ -407,12 +410,15 @@ impl Engine {
                     return Ok((Some(snapshot), answer, gaps));
                 }
                 Err(Stop::Failed(failed)) => return Err(failed),
-                Err(Stop::Budget) => continue,
+                Err(Stop::Budget) => return Err(Failed::Stopped),
                 Err(Stop::Changed(path)) => {
                     work.moved.set(true);
                     if let Some(whole) = &mut work.whole {
                         whole.changed.insert(path.clone());
+                        whole.forget_checks();
                     }
+                    work.elsewhere.changed |= work.elsewhere.indexed.remove(&path).is_some();
+                    work.forget_checks();
                     let text = format!("{path} was cited after it changed");
                     if !work.changed.insert(path) {
                         return Err(Failed::Error(FailureCode::InternalError, text));
@@ -671,36 +677,41 @@ impl Work<'_> {
 
     fn answer(&mut self, name: &str, need: Need) -> Result<(Answer, Vec<Gap>), Stop> {
         let references = need == Need::References;
-        let mut definitions = self.subjects(name)?;
-        let mut gaps = self.coverage(name, &definitions, need)?;
-        let mut sites = vec![];
-        if references {
-            for (subject, definition) in definitions.iter().enumerate() {
-                let found = self.view.references(definition.key)?.into_iter();
-                let current = found.filter(|site| self.is_current(&site.path));
-                sites.extend(current.map(|site| (subject, site)));
+        let (mut symbols, mut sites, mut checked_gaps) = (vec![], vec![], vec![]);
+        let checked = (|| {
+            let mut definitions = self.subjects(name)?;
+            let mut gaps = self.coverage(name, &definitions, need)?;
+            let mut found = vec![];
+            if references {
+                for (subject, definition) in definitions.iter().enumerate() {
+                    let rows = self.view.references(definition.key)?.into_iter();
+                    let current = rows.filter(|site| self.is_current(&site.path));
+                    found.extend(current.map(|site| (subject, site)));
+                }
+                found.sort_by(|(a, x), (b, y)| {
+                    let place = |s: &StoredSite| (s.path.clone(), s.name.at, s.kind);
+                    (place(x), a).cmp(&(place(y), b))
+                });
             }
-            sites.sort_by(|(a, x), (b, y)| {
-                let place = |s: &StoredSite| (s.path.clone(), s.name.at, s.kind);
-                (place(x), a).cmp(&(place(y), b))
-            });
-        }
-        let most = self.most_results();
-        if definitions.len() + sites.len() > most {
-            gaps.push(limit("results"));
-            definitions.truncate(most);
-            sites.truncate(most - definitions.len());
-        }
-        let symbols: Vec<Symbol> = definitions
-            .into_iter()
-            .map(symbol)
-            .collect::<Result<_, _>>()?;
-        let sites: Vec<Reference> = sites
-            .into_iter()
-            .map(|(to, site)| reference(to, site))
-            .collect::<Result<_, _>>()?;
-
-        self.check_citations(&symbols, sites.iter().map(|s| &s.citation), &mut gaps)?;
+            let most = self.most_results();
+            if definitions.len() + found.len() > most {
+                gaps.push(limit("results"));
+                definitions.truncate(most);
+                found.truncate(most - definitions.len());
+            }
+            for definition in definitions {
+                let symbol = symbol(definition)?;
+                self.open_symbol(&symbol)?;
+                symbols.push(symbol);
+            }
+            for (to, site) in found {
+                let site = reference(to, site)?;
+                self.open(&site.citation)?;
+                sites.push(site);
+            }
+            self.check_gaps(gaps, &mut checked_gaps)
+        })();
+        self.finish_answer(checked, &mut checked_gaps)?;
         let answer = if references {
             Answer::References {
                 subjects: symbols,
@@ -709,38 +720,54 @@ impl Work<'_> {
         } else {
             Answer::Definitions { symbols }
         };
-        Ok((answer, gaps))
+        Ok((answer, checked_gaps))
     }
 
-    /// Check the bytes for every symbol, site and partial-answer reason
-    /// against the same view. A stale citation restarts the whole query.
-    fn check_citations<'a>(
-        &mut self,
-        symbols: impl IntoIterator<Item = &'a Symbol>,
-        sites: impl IntoIterator<Item = &'a Citation>,
-        gaps: &mut Vec<Gap>,
-    ) -> Result<(), Stop> {
-        for symbol in symbols {
-            self.open(&symbol.citation)?;
-            for other in &symbol.declarations {
-                self.open(&other.citation)?;
-            }
+    fn open_symbol(&mut self, symbol: &Symbol) -> Result<(), Stop> {
+        self.open(&symbol.citation)?;
+        for other in &symbol.declarations {
+            self.open(&other.citation)?;
         }
-        for citation in sites {
-            self.open(citation)?;
-        }
-        for gap in gaps.iter() {
+        Ok(())
+    }
+
+    /// A gap may keep its citations only after all of them were checked.
+    fn check_gaps(&mut self, gaps: Vec<Gap>, checked: &mut Vec<Gap>) -> Result<(), Stop> {
+        for gap in gaps {
             if let Gap::UnresolvedSites { sites, .. }
             | Gap::OutsideScope { sites, .. }
             | Gap::ComputedLoad { sites, .. }
-            | Gap::ComputedMember { sites, .. } = gap
+            | Gap::ComputedMember { sites, .. } = &gap
             {
                 for site in sites {
                     self.open(&site.citation)?;
                 }
             }
+            checked.push(gap);
         }
-        gaps.extend(limit_for(self.budget));
+        Ok(())
+    }
+
+    /// A limit can keep the entries the operation has already checked. A
+    /// changed file instead restarts the operation with fresh accumulators.
+    fn finish_answer(&self, checked: Result<(), Stop>, gaps: &mut Vec<Gap>) -> Result<(), Stop> {
+        let interrupted = match checked {
+            Ok(()) => false,
+            Err(Stop::Budget) => true,
+            Err(error) => return Err(error),
+        };
+        match self.budget.stop() {
+            Some(stopped) => {
+                if let Some(name) = stopped.limit() {
+                    if !gaps.iter().any(|gap| matches!(gap, Gap::StaleFiles { .. })) {
+                        gaps.extend(self.stale());
+                    }
+                    gaps.push(limit(name));
+                }
+            }
+            None if interrupted => return Err(Stop::Failed(Failed::Stopped)),
+            None => {}
+        }
         Ok(())
     }
 
@@ -778,12 +805,15 @@ impl Work<'_> {
                 Looked::Late => {}
             }
         }
-        let mut gaps = self.file_gaps(Need::Text, &BTreeSet::new(), not_searched)?;
+        let mut gaps = vec![];
+        let checked = self
+            .file_gaps(Need::Text, &BTreeSet::new(), not_searched)
+            .map(|found| gaps = found);
         if matches.len() > most {
             matches.truncate(most);
             gaps.push(limit("results"));
         }
-        gaps.extend(limit_for(self.budget));
+        self.finish_answer(checked, &mut gaps)?;
         Ok((Answer::Search { matches }, gaps))
     }
 
@@ -823,6 +853,18 @@ impl Work<'_> {
         self.scope.contains(path) && !self.changed.contains(path)
     }
 
+    /// A retry checks the citations and coverage that the earlier attempt saw.
+    fn forget_checks(&mut self) {
+        self.read.clear();
+        self.default_exports.clear();
+        if let Some(types) = &mut self.caller_types {
+            types.clear();
+        }
+        self.modules.take();
+        self.outside.take();
+        self.offering.clear();
+    }
+
     fn check_budget(&self) -> Result<(), Stop> {
         self.budget.stop().map_or(Ok(()), |_| Err(Stop::Budget))
     }
@@ -845,6 +887,7 @@ impl Work<'_> {
 
     /// Checks that the lines exist in the bytes that were indexed.
     fn open(&mut self, citation: &Citation) -> Result<(), Stop> {
+        self.check_budget()?;
         let bytes = self.bytes(&citation.path)?;
         // Only its own module is in an empty file, and no answer cites a file's module yet.
         let lines = if bytes.is_empty() { 0 } else { lines_in(bytes) };
