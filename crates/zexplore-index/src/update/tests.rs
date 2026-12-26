@@ -106,7 +106,7 @@ fn rows(index: &Path) -> Vec<String> {
     let mut queries = vec![
         "SELECT 'snapshot', snapshot FROM generation".to_owned(),
         "SELECT 'file', path, entry, content, state, parse_errors, depth_cutoffs,
-             possible_macro_calls, problem, open_sites, edges_digest, hex(facts) FROM file"
+             possible_macro_calls, problem, writes_constructor, open_sites, edges_digest, hex(facts) FROM file"
             .into(),
         format!(
             "SELECT 'definition', {own}, name, kind, line, column, first, last, declarations
