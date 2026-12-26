@@ -14,7 +14,6 @@ use zexplore_index::update::{Allowed, UpdateError, Updater};
 use zexplore_index::worktree::{ListError, Scope, Worktree};
 
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-const DEFAULT_WALL_MS: u64 = 60_000;
 
 /// The trusted settings for one launch, independent of any request scope.
 pub struct Launch {
@@ -22,7 +21,6 @@ pub struct Launch {
     pub index_dir: Option<PathBuf>,
     pub grant: Scope,
     pub max_results: Option<u64>,
-    pub max_wall_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,26 +30,39 @@ pub enum LaunchError {
     RequestId,
 }
 
-/// One request and one result. The transport supplies start and terminal framing.
+/// Notifications the transport may publish while handling one request.
+pub enum QueryEvent<'a> {
+    Start {
+        request_id: &'a str,
+        correlation_id: Option<&'a str>,
+    },
+    LaunchWallLimit,
+}
+
+/// One request and one result. The transport supplies its absolute launch deadline.
 pub fn query(
     input: &[u8],
     launch: Launch,
-    start: impl FnOnce(&str, Option<&str>),
+    launch_until: Instant,
+    mut notify: impl FnMut(QueryEvent<'_>),
 ) -> Result<QueryResult, LaunchError> {
     let request_id = request_id()?;
     let mut accepted = match accept(input, &launch.grant) {
         Ok(accepted) => accepted,
         Err(refused) => {
-            start(&request_id, refused.correlation_id.as_deref());
+            notify(QueryEvent::Start {
+                request_id: &request_id,
+                correlation_id: refused.correlation_id.as_deref(),
+            });
             return Ok(QueryResult::refused(request_id, refused));
         }
     };
     let started = Instant::now();
-    let wall_ms = accepted
+    let request_until = accepted
         .limits
         .wall_ms
-        .unwrap_or(u64::MAX)
-        .min(launch.max_wall_ms.unwrap_or(DEFAULT_WALL_MS));
+        .and_then(|ms| started.checked_add(Duration::from_millis(ms)));
+    let until = request_until.map_or(launch_until, |request| request.min(launch_until));
     if let Some(max) = launch.max_results {
         accepted.limits.results = Some(accepted.limits.results.unwrap_or(max).min(max));
     }
@@ -65,18 +76,37 @@ pub fn query(
         grant: launch.grant,
         outer_ignore_rules: String::new(),
     };
-    if !worktree.is_git_root() {
-        return Err(LaunchError::WorktreeRoot);
+    let index = match worktree.git_root_until(until) {
+        Some(true) => Some(index_directory(&worktree.root, launch.index_dir)?),
+        Some(false) => return Err(LaunchError::WorktreeRoot),
+        None => None,
+    };
+    notify(QueryEvent::Start {
+        request_id: &request_id,
+        correlation_id: accepted.correlation_id.as_deref(),
+    });
+    let result = match index {
+        Some(index) => run(
+            Updater { worktree, index },
+            request_id,
+            accepted,
+            started,
+            until,
+        ),
+        None => timed_out(request_id, accepted, started),
+    };
+    let launch_limited = request_until.is_none_or(|request| launch_until <= request);
+    if launch_limited
+        && result.completeness.as_ref().is_some_and(|coverage| {
+            coverage
+                .reasons
+                .iter()
+                .any(|gap| matches!(gap, Gap::LimitReached { limit } if limit == "wall_ms"))
+        })
+    {
+        notify(QueryEvent::LaunchWallLimit);
     }
-    let index = index_directory(&worktree.root, launch.index_dir)?;
-    start(&request_id, accepted.correlation_id.as_deref());
-    Ok(run(
-        Updater { worktree, index },
-        request_id,
-        accepted,
-        started,
-        wall_ms,
-    ))
+    Ok(result)
 }
 
 fn accept(input: &[u8], grant: &Scope) -> Result<Accepted, Refusal> {
@@ -118,36 +148,19 @@ fn request_id() -> Result<String, LaunchError> {
 fn run(
     updater: Updater,
     request_id: String,
-    mut accepted: Accepted,
+    accepted: Accepted,
     started: Instant,
-    wall_ms: u64,
+    until: Instant,
 ) -> QueryResult {
-    let expired = || elapsed_ms(started) >= wall_ms;
-    let timeout = |request_id, accepted| {
-        stopped_before_answer(
-            request_id,
-            accepted,
-            usage(started),
-            vec![
-                Gap::StaleFiles {
-                    paths: vec![],
-                    list_complete: false,
-                    total: None,
-                },
-                Gap::LimitReached {
-                    limit: "wall_ms".into(),
-                },
-            ],
-        )
-    };
+    let expired = || Instant::now() >= until;
     if expired() {
-        return timeout(request_id, accepted);
+        return timed_out(request_id, accepted, started);
     }
     let update = create_private_dir(&updater.index)
         .map_err(|error| UpdateError::Index(OpenError::Io(error)))
         .and_then(|()| {
             updater.update(Allowed {
-                check_until: started.checked_add(Duration::from_millis(wall_ms)),
+                check_until: Some(until),
                 require_git_facts: true,
                 ..Allowed::default()
             })
@@ -173,7 +186,7 @@ fn run(
             );
         }
         Err(UpdateError::List(ListError::Stopped) | UpdateError::Stopped) => {
-            return timeout(request_id, accepted);
+            return timed_out(request_id, accepted, started);
         }
         Err(_) => {
             return QueryResult::failed(
@@ -186,7 +199,7 @@ fn run(
         }
     }
     if expired() {
-        return timeout(request_id, accepted);
+        return timed_out(request_id, accepted, started);
     }
 
     let engine = Engine {
@@ -198,8 +211,7 @@ fn run(
         #[cfg(test)]
         only_definition: None,
     };
-    accepted.limits.wall_ms = Some(wall_ms);
-    let mut result = engine.answer_started(request_id, accepted.clone(), started);
+    let mut result = engine.answer_until(request_id, accepted.clone(), started, Some(until));
     if read_only
         && result.snapshot.is_none()
         && !result.completeness.as_ref().is_some_and(|coverage| {
@@ -220,6 +232,24 @@ fn run(
     }
     result.usage.wall_ms = Some(elapsed_ms(started));
     result
+}
+
+fn timed_out(request_id: String, accepted: Accepted, started: Instant) -> QueryResult {
+    stopped_before_answer(
+        request_id,
+        accepted,
+        usage(started),
+        vec![
+            Gap::StaleFiles {
+                paths: vec![],
+                list_complete: false,
+                total: None,
+            },
+            Gap::LimitReached {
+                limit: "wall_ms".into(),
+            },
+        ],
+    )
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

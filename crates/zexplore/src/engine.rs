@@ -117,17 +117,20 @@ impl Need {
 
 impl Engine {
     pub fn answer(&self, request_id: String, accepted: Accepted) -> QueryResult {
-        self.answer_started(request_id, accepted, Instant::now())
+        let started = Instant::now();
+        let until = request_deadline(&accepted, started);
+        self.answer_until(request_id, accepted, started, until)
     }
 
-    pub(crate) fn answer_started(
+    pub(crate) fn answer_until(
         &self,
         request_id: String,
         accepted: Accepted,
         started: Instant,
+        until: Option<Instant>,
     ) -> QueryResult {
         let id = accepted.correlation_id.clone();
-        let answered = self.run(&accepted, started, || ());
+        let answered = self.run_until(&accepted, until, || ());
         let usage = Usage {
             // The change check does not say how much it read.
             bytes_read: None,
@@ -141,11 +144,21 @@ impl Engine {
         }
     }
 
-    /// `checked` runs after the files were compared with the index. A test changes one there.
+    #[cfg(test)]
     fn run(
         &self,
         accepted: &Accepted,
         started: Instant,
+        checked: impl FnOnce(),
+    ) -> Result<Answered, Failed> {
+        self.run_until(accepted, request_deadline(accepted, started), checked)
+    }
+
+    /// `checked` runs after the files were compared with the index. A test changes one there.
+    fn run_until(
+        &self,
+        accepted: &Accepted,
+        until: Option<Instant>,
         checked: impl FnOnce(),
     ) -> Result<Answered, Failed> {
         let is_own = is_built_for(&self.configuration, &self.worktree);
@@ -182,8 +195,6 @@ impl Engine {
             list_complete: false,
             total: None,
         };
-        let until = accepted.limits.wall_ms.map(Duration::from_millis);
-        let until = until.and_then(|limit| started.checked_add(limit));
         // A check that stops has no list of what is there, so nothing can be said about it.
         let stopped = || {
             let gaps = vec![not_compared(), limit("wall_ms")];
@@ -378,6 +389,13 @@ impl Engine {
             }
         }
     }
+}
+
+fn request_deadline(accepted: &Accepted, started: Instant) -> Option<Instant> {
+    accepted
+        .limits
+        .wall_ms
+        .and_then(|ms| started.checked_add(Duration::from_millis(ms)))
 }
 
 fn empty(need: Need) -> Answer {

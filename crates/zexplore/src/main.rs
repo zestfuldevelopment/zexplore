@@ -3,11 +3,14 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 use zexplore::result::Status;
-use zexplore::supervise::{Launch, LaunchError, MAX_REQUEST_BYTES, query};
+use zexplore::supervise::{Launch, LaunchError, MAX_REQUEST_BYTES, QueryEvent, query};
 use zexplore_index::worktree::Scope;
 
 const EVENT_VERSION: u32 = 1;
+const DEFAULT_LAUNCH_WALL_MS: u64 = 60_000;
 const USAGE: &str =
     "zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]";
 
@@ -36,31 +39,35 @@ enum Event<'a> {
 }
 
 fn main() -> ExitCode {
+    let entered = Instant::now();
     std::panic::set_hook(Box::new(|_| diagnostic("internal_error", None)));
-    ExitCode::from(run(std::env::args_os().skip(1)))
+    ExitCode::from(run(std::env::args_os().skip(1), entered))
 }
 
-fn run(args: impl Iterator<Item = OsString>) -> u8 {
-    let Some(launch) = launch_args(args) else {
+fn run(args: impl Iterator<Item = OsString>, entered: Instant) -> u8 {
+    let Some((launch, launch_until)) = launch_args(args, entered) else {
         diagnostic("usage", Some(USAGE));
         return 2;
     };
-    let mut input = Vec::new();
-    if io::stdin()
-        .take(MAX_REQUEST_BYTES as u64 + 1)
-        .read_to_end(&mut input)
-        .is_err()
-    {
-        diagnostic("request_input", None);
-        return 2;
-    }
-
-    let result = match query(&input, launch, |request_id, correlation_id| {
-        event(Event::Start {
-            version: EVENT_VERSION,
+    let input = match read_request(launch_until) {
+        Ok(input) => input,
+        Err(code) => {
+            diagnostic(code, None);
+            return 2;
+        }
+    };
+    let result = match query(&input, launch, launch_until, |notice| match notice {
+        QueryEvent::Start {
             request_id,
             correlation_id,
-        });
+        } => {
+            event(Event::Start {
+                version: EVENT_VERSION,
+                request_id,
+                correlation_id,
+            });
+        }
+        QueryEvent::LaunchWallLimit => diagnostic("launch_wall_limit", None),
     }) {
         Ok(result) => result,
         Err(LaunchError::WorktreeRoot) => {
@@ -96,7 +103,10 @@ fn run(args: impl Iterator<Item = OsString>) -> u8 {
     }
 }
 
-fn launch_args(mut args: impl Iterator<Item = OsString>) -> Option<Launch> {
+fn launch_args(
+    mut args: impl Iterator<Item = OsString>,
+    entered: Instant,
+) -> Option<(Launch, Instant)> {
     if args.next()?.as_os_str() != "query" {
         return None;
     }
@@ -117,13 +127,37 @@ fn launch_args(mut args: impl Iterator<Item = OsString>) -> Option<Launch> {
             _ => return None,
         }
     }
-    Some(Launch {
+    let wall_ms = max_wall_ms.unwrap_or(DEFAULT_LAUNCH_WALL_MS);
+    let until = entered.checked_add(Duration::from_millis(wall_ms))?;
+    let launch = Launch {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         index_dir,
         grant: Scope::whole(),
         max_results,
-        max_wall_ms,
-    })
+    };
+    Some((launch, until))
+}
+
+fn read_request(until: Instant) -> Result<Vec<u8>, &'static str> {
+    let (send, receive) = mpsc::sync_channel(1);
+    // The process can exit while the stdin thread is blocked. This keeps an open pipe
+    // from preventing the transport from writing its diagnostic.
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut input = Vec::new();
+            let result = io::stdin()
+                .take(MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_end(&mut input)
+                .map(|_| input);
+            let _ = send.send((Instant::now(), result));
+        })
+        .map_err(|_| "request_input")?;
+    match receive.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok((finished, _)) if finished >= until => Err("request_input_timeout"),
+        Ok((_, result)) => result.map_err(|_| "request_input"),
+        Err(RecvTimeoutError::Timeout) => Err("request_input_timeout"),
+        Err(RecvTimeoutError::Disconnected) => Err("request_input"),
+    }
 }
 
 fn positive(value: &std::ffi::OsStr) -> Option<u64> {

@@ -151,7 +151,7 @@ zexplore returns the correlation ID in one place, the `correlation_id` field of 
 
 #### Standalone query
 
-Run `zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]` with one UTF-8 JSON request of at most 1 MiB on stdin. Close stdin after the request. Place flags after `query`. The working directory is the default root. Give the top directory of one Git worktree. zexplore does not look for it in parent directories. To pass a relative path whose first component starts with `--`, write it as `./--name`.
+Run `zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]` with one UTF-8 JSON request of at most 1 MiB on stdin. Close stdin after the request. If stdin stays open until the launch deadline, zexplore emits `request_input_timeout` and exits 2 before checking any repository or index. Place flags after `query`. The working directory is the default root. Give the top directory of one Git worktree. zexplore does not look for it in parent directories. To pass a relative path whose first component starts with `--`, write it as `./--name`.
 
 The default index directory is in the user's cache, keyed by the canonical worktree root. For a linked Git worktree this means its own root, even when Git data is shared. Use `--index-dir` to choose a directory outside the worktree. zexplore creates a missing directory with private permissions where the operating system supports them. A path within the worktree or a regular file is a launch error. At a read-only location, an existing compatible index can still answer. If no index there can be used, the result is partial with `unusable_index` and the format version if found.
 
@@ -168,11 +168,11 @@ Stdout carries one result as one JSON line. Stderr carries one JSON object per l
 | --- | --- |
 | `start` | `request_id` and `correlation_id` when valid and supplied |
 | `terminal` | The same IDs and the `status` from the stdout result |
-| `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request |
+| `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request. `launch_wall_limit` says that the launch deadline ended an accepted request. The result still gives `limit_reached` with `wall_ms`. |
 
 Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 is reserved for a cancelled result. Any other exit code leaves the request outcome unknown.
 
-The first CLI increment applies the result cap and starts a wall clock on acceptance, with a 60,000 ms default launch limit. The deadline is checked during the initial worktree comparison and between update and answer. The engine uses the remaining duration at its existing checks. The next increment covers blocking work, writes and interrupts across the request. Until byte accounting covers the whole request, `bytes_read` is `unsupported` and accepted requests report it as unknown.
+The CLI launch clock starts at process entry. The trusted launch limit defaults to 60,000 ms. A request's own `wall_ms` starts at acceptance. The earlier deadline applies through the update and answer, with a tie going to the launch deadline. When the launch limit ends the work, raise `--max-wall-ms` or build the index first with `zexplore index` when that command is available. Until byte accounting covers the whole request, `bytes_read` is `unsupported` and accepted requests report it as unknown.
 
 #### MCP transport
 

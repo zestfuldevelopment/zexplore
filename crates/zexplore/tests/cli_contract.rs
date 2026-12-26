@@ -197,6 +197,160 @@ fn exp_api_001_cli_resolves_root_and_index_symlinks() {
     assert!(!root.join("inside-index").exists());
 }
 
+#[test]
+fn exp_res_004_half_a_request_cannot_hold_stdin_open() {
+    let scratch = Scratch::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zexplore"))
+        .args(["query", "--root", "missing", "--max-wall-ms", "150"])
+        .current_dir(&scratch.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(br#"{"version":1,"operation":"#).unwrap();
+
+    let output = wait_for_cli(child);
+    drop(stdin);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        json_lines(&output.stderr, "stdin timeout"),
+        [json!({"event": "diagnostic", "version": 1, "code": "request_input_timeout"}),]
+    );
+}
+
+#[test]
+fn exp_res_004_input_closed_near_the_launch_deadline_reaches_preflight() {
+    use std::time::{Duration, Instant};
+
+    let scratch = Scratch::new();
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zexplore"))
+        .args(["query", "--root", "missing", "--max-wall-ms", "1500"])
+        .current_dir(&scratch.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(br#"{"version":999,"operation":"#).unwrap();
+    std::thread::sleep(Duration::from_millis(1200).saturating_sub(started.elapsed()));
+    stdin.write_all(br#""definitions"}"#).unwrap();
+    drop(stdin);
+
+    let output = wait_for_cli(child);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let results = json_lines(&output.stdout, "stdin closed");
+    assert_eq!(results.len(), 1);
+    check_failure(&results[0], "failed", "unsupported", "stdin closed");
+    let events = json_lines(&output.stderr, "stdin closed");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event"], "start");
+    assert_eq!(events[1]["event"], "terminal");
+}
+
+#[cfg(unix)]
+#[test]
+fn exp_res_004_indicates_which_wall_deadline_stopped_the_query() {
+    use std::env;
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new();
+    let root = scratch.0.join("worktree");
+    fs::create_dir(&root).unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let git = env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    assert!(
+        Command::new(&git)
+            .args(["init", "-q", root.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let wrapper = bin.join("git");
+    fs::write(
+        &wrapper,
+        br#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = "ls-files" ]; then exec sleep 10; fi
+done
+exec "$ZEXPLORE_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::join_paths(std::iter::once(bin).chain(env::split_paths(&path))).unwrap();
+
+    for (wall_ms, launch_limited) in [(4000, true), (300, false)] {
+        let input = json!({
+            "version": 1,
+            "operation": "definitions",
+            "target": {"name": "load"},
+            "limits": {"wall_ms": wall_ms},
+        });
+        let index = scratch.0.join(wall_ms.to_string());
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zexplore"))
+            .args(["query", "--index-dir"])
+            .arg(&index)
+            .args(["--max-wall-ms", "800"])
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("ZEXPLORE_TEST_REAL_GIT", &git)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        let output = wait_for_cli(child);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let result = &json_lines(&output.stdout, "wall limit")[0];
+        assert_eq!(result["status"], "partial");
+        assert!(result.get("snapshot").is_none());
+        assert!(
+            result["completeness"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"code":"limit_reached", "limit":"wall_ms"}),)
+        );
+        let events = json_lines(&output.stderr, "wall limit");
+        assert_eq!(events[0]["event"], "start");
+        assert_eq!(events.last().unwrap()["event"], "terminal");
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| event["code"] == "launch_wall_limit"),
+            launch_limited,
+        );
+    }
+}
+
+fn wait_for_cli(mut child: std::process::Child) -> Output {
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if started.elapsed() >= Duration::from_secs(5) {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("CLI did not exit: {output:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn run_case(case: &Case, root: &Path, index: &Path) -> Output {
     fs::create_dir_all(root).unwrap();
     for (path, bytes) in [

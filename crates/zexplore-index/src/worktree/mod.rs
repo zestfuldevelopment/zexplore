@@ -263,12 +263,26 @@ pub fn changes(
 impl Worktree {
     /// Whether the launch path is the top of a Git worktree.
     pub fn is_git_root(&self) -> bool {
-        self.root.join(".git").exists()
-            && (Git {
-                root: &self.root,
-                until: None,
-            })
-            .is_worktree_root()
+        self.git_root(None).unwrap_or(false)
+    }
+
+    /// Whether this is the Git root, or `None` if the check ran out of time.
+    pub fn git_root_until(&self, until: Instant) -> Option<bool> {
+        self.git_root(Some(until))
+    }
+
+    fn git_root(&self, until: Option<Instant>) -> Option<bool> {
+        if !self.root.join(".git").exists() {
+            return Some(false);
+        }
+        let root = (Git {
+            root: &self.root,
+            until,
+        })
+        .is_worktree_root();
+        until
+            .is_none_or(|until| Instant::now() < until)
+            .then_some(root)
     }
 
     /// Lists the files in `narrowed`, or in the whole grant, and reads every byte of them.
