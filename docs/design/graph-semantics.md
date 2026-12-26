@@ -360,7 +360,7 @@ A tool may claim `complete` only when every rule for the operation holds:
 | 5. Unresolved sites | None in scope may reach the subject or any symbol the search expanded | Does not apply | Does not apply |
 | 6. Written places | Every [place that writes the name](#written-places) in scope is accounted for | Does not apply | Does not apply |
 
-**Narrowed searches.** Results and citations stay in the requested scope. If a caller elsewhere in the grant is closer than the depth limit, the search stops at the boundary and reports `partial` with `outside_scope`. Its callers could be back in scope. At the depth limit, including a direct search at depth one, only callers in scope count.
+**Narrowed searches.** Nothing outside the grant is counted or mentioned, even when a path through a withheld caller could lead back into the grant. Results and citations stay in the requested scope. If a caller elsewhere in the grant is closer than the depth limit, the search stops at the boundary and reports `partial` with `outside_scope`. Its callers could be back in scope. At the depth limit, including a direct search at depth one, only callers in scope count.
 
 **An ignored file is not seen.** A snapshot of a working tree leaves out what Git ignores. So neither a link nor `complete` takes such a file into account, also where the compiler or Node would load it instead of the one that is read. An ignored `name.js` beside `name.ts` is such a file: an import of `./name.js` leads to `name.ts` here. It is usually what the compiler made from `name.ts`.
 
