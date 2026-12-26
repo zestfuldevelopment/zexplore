@@ -87,11 +87,14 @@ fn exp_api_001_and_002_standalone_cli_contract() {
         } else {
             assert!(result.get("correlation_id").is_none(), "{id}");
         }
-        assert_eq!(stderr.len(), 2, "{id}: {stderr:?}");
-        assert_eq!(stderr[0], event, "{id}");
+        let mut expected_events = vec![event.clone()];
+        if let Some(code) = expected["limited_answers"][id]["diagnostic"].as_str() {
+            expected_events.push(json!({"event": "diagnostic", "version": 1, "code": code}));
+        }
         event["event"] = json!("terminal");
         event["status"] = result["status"].clone();
-        assert_eq!(stderr[1], event, "{id}");
+        expected_events.push(event);
+        assert_eq!(stderr, expected_events, "{id}");
         assert!(ids.insert(case.id.clone(), request_id.to_owned()).is_none());
         if let Some(excluded) = expected["correlations"]["exclude_from_output"][id].as_array() {
             for value in excluded {
@@ -409,40 +412,36 @@ fn exp_res_004_interrupting_an_accepted_query_returns_one_cancelled_result() {
 
 #[test]
 fn exp_res_004_byte_limit_counts_the_first_read_and_the_update() {
-    let beyond_comparison = include_bytes!("data/cli-contract/worktree/a.py").len()
+    let id = "shared-byte-limit";
+    let bytes_read = include_bytes!("data/cli-contract/worktree/a.py").len()
         + include_bytes!("data/cli-contract/worktree/b.py").len()
         + 1;
-    for (id, bytes_read) in [
-        ("zero-byte-limit", 0),
-        ("shared-byte-limit", beyond_comparison),
-    ] {
-        let scratch = Scratch::new();
-        let root = scratch.0.join("worktree");
-        let index = scratch.0.join("index");
-        let case: Case = serde_json::from_value(json!({
-            "id": id,
-            "stdin": json!({
-                "version": 1, "operation": "definitions", "target": {"name": "load"},
-                "limits": {"bytes_read": bytes_read},
-            }).to_string(),
-        }))
-        .unwrap();
-        let output = run_case(&case, &root, &index);
-        assert_eq!(output.status.code(), Some(0), "{id}: {output:?}");
-        let result = json_lines(&output.stdout, id);
-        check_limit(
-            &result[0],
-            &json!({
-                "operation": "definitions", "limit": "bytes_read", "bytes_read": bytes_read,
-            }),
-            id,
-        );
-        let events = json_lines(&output.stderr, id);
-        assert_eq!(events.len(), 3, "{id}: {events:?}");
-        assert_eq!(events[0]["event"], "start", "{id}");
-        assert_eq!(events[1]["code"], "index_not_built", "{id}");
-        assert_eq!(events[2]["event"], "terminal", "{id}");
-    }
+    let scratch = Scratch::new();
+    let root = scratch.0.join("worktree");
+    let index = scratch.0.join("index");
+    let case: Case = serde_json::from_value(json!({
+        "id": id,
+        "stdin": json!({
+            "version": 1, "operation": "definitions", "target": {"name": "load"},
+            "limits": {"bytes_read": bytes_read},
+        }).to_string(),
+    }))
+    .unwrap();
+    let output = run_case(&case, &root, &index);
+    assert_eq!(output.status.code(), Some(0), "{id}: {output:?}");
+    let result = json_lines(&output.stdout, id);
+    check_limit(
+        &result[0],
+        &json!({
+            "operation": "definitions", "limit": "bytes_read", "bytes_read": bytes_read,
+        }),
+        id,
+    );
+    let events = json_lines(&output.stderr, id);
+    assert_eq!(events.len(), 3, "{id}: {events:?}");
+    assert_eq!(events[0]["event"], "start", "{id}");
+    assert_eq!(events[1]["code"], "index_not_built", "{id}");
+    assert_eq!(events[2]["event"], "terminal", "{id}");
 }
 
 fn wait_for_cli(mut child: std::process::Child) -> Output {
