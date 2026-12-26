@@ -64,6 +64,19 @@ pub struct IndexDetails {
     pub published: bool,
 }
 
+/// The check of an update that wrote nothing, for a query that answers from that generation at once
+/// (EXP-FRESH-004). The files, the commit and what is uncommitted are those of the moment `at`.
+#[derive(Debug)]
+pub struct Checked {
+    /// Of every file in the grant.
+    pub listing: Listing,
+    /// The generation that the listing was compared with, and its snapshot.
+    pub generation: u64,
+    pub snapshot: Snapshot,
+    /// When the check ended.
+    pub at: Instant,
+}
+
 #[derive(Debug)]
 pub enum UpdateError {
     Index(OpenError),
@@ -268,7 +281,7 @@ impl Updater {
         allowed: Allowed,
         budget: &Budget,
     ) -> Result<Updated, UpdateError> {
-        self.update_checked(allowed, budget, false, || ())
+        self.update_checked(allowed, budget, false, || (), &mut None)
     }
 
     /// Build the whole supplied worktree and report the exact generation and coverage.
@@ -311,7 +324,7 @@ impl Updater {
             }
         }
         loop {
-            match self.update_checked(allowed, budget, true, || ()) {
+            match self.update_checked(allowed, budget, true, || (), &mut None) {
                 Err(UpdateError::Index(OpenError::Locked)) => {
                     if let Some(reason) = budget.stop() {
                         return Err(stop(reason, true));
@@ -323,13 +336,26 @@ impl Updater {
         }
     }
 
+    /// Like `update_with_budget`. If nothing had to be written, it also returns what its check
+    /// saw, so that the query need not check the files a second time.
+    pub fn update_for_query(
+        &self,
+        allowed: Allowed,
+        budget: &Budget,
+    ) -> Result<(Updated, Option<Checked>), UpdateError> {
+        let mut seen = None;
+        let updated = self.update_checked(allowed, budget, false, || (), &mut seen)?;
+        Ok((updated, seen))
+    }
+
     /// `checked` runs each time the files were compared with the index. A test changes them there.
     fn update_after(
         &self,
         allowed: Allowed,
         checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
-        self.update_checked(allowed, &Budget::until(allowed.check_until), false, checked)
+        let budget = Budget::until(allowed.check_until);
+        self.update_checked(allowed, &budget, false, checked, &mut None)
     }
 
     fn update_checked(
@@ -338,6 +364,7 @@ impl Updater {
         budget: &Budget,
         report: bool,
         mut checked: impl FnMut(),
+        seen: &mut Option<Checked>,
     ) -> Result<Updated, UpdateError> {
         std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
         let configuration = self.configuration();
@@ -360,9 +387,9 @@ impl Updater {
             Err(error) => return Err(error.into()),
         };
         for _ in 0..ATTEMPTS {
-            if let Some(updated) =
-                self.update_once(&mut writer, allowed, budget, report, &mut checked)?
-            {
+            let updated =
+                self.update_once(&mut writer, allowed, budget, report, &mut checked, seen)?;
+            if let Some(updated) = updated {
                 return Ok(updated);
             }
         }
@@ -377,6 +404,7 @@ impl Updater {
         budget: &Budget,
         report: bool,
         checked: &mut impl FnMut(),
+        seen: &mut Option<Checked>,
     ) -> Result<Option<Updated>, UpdateError> {
         let view = writer.view()?;
         let before = Before::of(view.as_ref())?;
@@ -401,6 +429,7 @@ impl Updater {
             }
             Err(error) => return Err(UpdateError::List(error)),
         };
+        let at = Instant::now();
         if allowed.require_git_facts && listing.git_error.is_some() {
             return Err(UpdateError::GitFacts);
         }
@@ -533,6 +562,14 @@ impl Updater {
         };
         if same && before.snapshot.as_ref() == Some(&snapshot) {
             updated.details = previous_counts.map(|counts| details(counts, false));
+            // Nothing is written from here on, so no wait lies between the check and the query.
+            drop(files);
+            *seen = Some(Checked {
+                listing,
+                generation: before.number,
+                snapshot,
+                at,
+            });
             return Ok(Some(updated));
         }
 
