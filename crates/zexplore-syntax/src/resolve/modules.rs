@@ -365,27 +365,30 @@ impl World<'_> {
             false => format!("./{rest}"),
         };
         let entries = package.entries(&subpath);
+        // A paths mapping or another private import target may already have
+        // filled sources. Only hits from this package can settle its entry.
+        // Count a hit even if it leads to a file we already have.
+        let mut found_entry = false;
         let mut also_plain = entries.also_plain;
         for entry in entries.paths {
-            if self.package_entry(&package.dir, &entry, suffixes, sources)
-                && entries.main.as_ref() == Some(&entry)
-            {
-                also_plain = false;
+            if self.package_entry(&package.dir, &entry, suffixes, sources) {
+                found_entry = true;
+                if entries.main.as_ref() == Some(&entry) {
+                    also_plain = false;
+                }
             }
         }
-        if !also_plain && !sources.files.is_empty() {
+        if found_entry && !also_plain {
             return Some(());
         }
-        // A path mapping or type redirect may already have found the compiler's
-        // file. Try the runtime path independently, using src only as a fallback.
-        // Keep the old src-first guess for roots with no entry at all.
+        // Try the ordinary runtime path before the src convention, including
+        // when the compiler mapping itself names src/index.ts.
         let source = join(&package.dir, "src")?;
         let name = if rest.is_empty() { "index" } else { rest };
-        let mut paths = [join(&package.dir, name), join(&source, name)];
-        if rest.is_empty() && !also_plain {
-            paths.reverse();
-        }
-        for path in paths.into_iter().flatten() {
+        for path in [join(&package.dir, name), join(&source, name)]
+            .into_iter()
+            .flatten()
+        {
             if self.typescript_at(&path, suffixes, true, sources) {
                 break;
             }

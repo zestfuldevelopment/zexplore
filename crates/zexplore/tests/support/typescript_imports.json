@@ -225,5 +225,65 @@
     "case": "versioned root with main", "spec": "pkg",
     "manifest": {"name": "pkg", "main": "foo.js", "typesVersions": {"*": {"*": ["v5/types.ts"]}}},
     "tsc": "pkg/v5/types.ts", "node": "pkg/foo.ts", "esbuild": "pkg/foo.ts", "beside": "pkg/index.ts"
+  },
+  {
+    "case": "mapped subpath and ordinary file", "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/sub": ["./override/sub.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped root and ordinary index", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./override.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped root and missing main", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "main": "gone.js"},
+    "tsc": "override.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped root same source", "plain": true, "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/src/index.ts", "esbuild": "pkg/src/index.ts"
+  },
+  {
+    "case": "mapped subpath same source", "plain": true, "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/*": ["./pkg/*"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped root same main", "plain": true, "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/main.ts"]}}},
+    "manifest": {"name": "pkg", "main": "src/main.js"},
+    "tsc": "pkg/src/main.ts", "node": "pkg/src/main.ts", "esbuild": "pkg/src/main.ts", "beside": "pkg/index.ts"
+  },
+  {
+    "case": "mapped self subpath", "spec": "pkg/sub", "importer": "pkg/src/use.ts",
+    "config": {"compilerOptions": {"paths": {"pkg/sub": ["./override.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "override.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "mapped private import", "spec": "#load", "importer": "pkg/use.ts",
+    "config": {"compilerOptions": {"paths": {"#load": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "imports": {"#load": "./src/load.ts"}},
+    "tsc": "override.ts", "node": "pkg/src/load.ts", "esbuild": "pkg/src/load.ts"
+  },
+  {
+    "case": "mapped source beside root index", "spec": "pkg",
+    "config": {"compilerOptions": {"paths": {"pkg": ["./pkg/src/index.ts"]}}},
+    "manifest": {"name": "pkg"},
+    "tsc": "pkg/src/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "mapped private package subpath", "spec": "#load", "importer": "pkg/use.ts",
+    "config": {"compilerOptions": {"paths": {"#load": ["./override.ts"]}}},
+    "manifest": {"name": "pkg", "imports": {"#load": "pkg/sub.js"}},
+    "tsc": "override.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
   }
 ]

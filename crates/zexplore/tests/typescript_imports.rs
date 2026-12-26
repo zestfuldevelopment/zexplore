@@ -7,10 +7,11 @@
 //! TypeScript 5.9.3: tsc --traceResolution --noCheck, bundler resolution, ESNext.
 //! Node 26.14.0: require from the emitted CommonJS tree, also --conditions=browser
 //! or --conditions=react-native for exports. For platform fields use esbuild
-//! 0.28.2 with mainFields [platform, "main"]. For versioned imports, bundle
-//! the TS sources with esbuild's node platform and no tsconfig. Only "versioned
-//! source fallback" aliases pkg to pkg/src. Link dependencies into node_modules only for
-//! those external checks. For built entries emit pkg/src to pkg/dist. An absent
+//! 0.28.2 with mainFields [platform, "main"]. For versioned and mapped imports, bundle
+//! the TS sources with esbuild's node platform and no tsconfig. Alias pkg to
+//! pkg/src only for "versioned source fallback" and "mapped root same source".
+//! Link dependencies into node_modules only for those external checks.
+//! For built entries emit pkg/src to pkg/dist. An absent
 //! tsc or node label means the tool did not resolve the specifier in that layout.
 //! The engine tests need only Rust and the fixture, never those tools.
 
