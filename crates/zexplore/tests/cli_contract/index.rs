@@ -95,7 +95,7 @@ fn check_index(result: Output, id: &str) -> String {
     let request_id = output["request_id"].as_str().unwrap();
     assert!(!request_id.is_empty(), "{id}");
     check_fields(&output, &expected["result"], id);
-    for field in ["generation", "outcome", "reason", "files"] {
+    for field in ["generation", "outcome", "reason", "files", "failure"] {
         assert_eq!(
             output.get(field).is_some(),
             expected["result"].get(field).is_some(),
@@ -132,6 +132,10 @@ fn exp_api_001_index_builds_checks_and_updates_a_queryable_generation() {
     let fixture = Fixture::new();
     let original_a = fs::read(fixture.root.join("a.py")).unwrap();
     let original_b = fs::read(fixture.root.join("b.py")).unwrap();
+    // On ext4 the updater can publish newly settled stamps. Start with
+    // settled files to check the no-op result independently of that refresh.
+    #[cfg(target_os = "linux")]
+    std::thread::sleep(std::time::Duration::from_millis(2100));
 
     let mut first = fixture
         .command()
@@ -301,7 +305,7 @@ fn exp_fresh_005_index_counts_skipped_files_and_parse_errors() {
 }
 
 #[test]
-fn exp_res_001_parallel_index_commands_report_one_generation() {
+fn exp_res_001_parallel_index_commands_agree_on_the_snapshot() {
     let fixture = Fixture::new();
     let start = || {
         fixture
@@ -315,17 +319,24 @@ fn exp_res_001_parallel_index_commands_report_one_generation() {
     let second = start();
     let first = wait_for_cli(first);
     let second = wait_for_cli(second);
-    let first_updated =
-        json_lines(&first.stdout, "parallel first index")[0]["outcome"] == "updated";
-    let (updated, unchanged) = if first_updated {
-        (first, second)
+    let first_result = &json_lines(&first.stdout, "parallel first index")[0];
+    let second_result = &json_lines(&second.stdout, "parallel second index")[0];
+    assert_eq!(first_result["snapshot"], second_result["snapshot"]);
+    let first_built = first_result["generation"] == 1 && first_result["outcome"] == "updated";
+    let (built, later, later_result) = if first_built {
+        (first, second, second_result)
     } else {
-        (second, first)
+        (second, first, first_result)
     };
-    let updated_id = check_index(updated, "first_build");
-    let unchanged_id = check_index(unchanged, "unchanged");
-    assert_ne!(updated_id, unchanged_id);
-    fixture.check_generation(1, false);
+    let later_case = if later_result["generation"] == 1 {
+        "unchanged"
+    } else {
+        "bookkeeping_refresh"
+    };
+    let first_id = check_index(built, "first_build");
+    let later_id = check_index(later, later_case);
+    assert_ne!(first_id, later_id);
+    fixture.check_generation(later_result["generation"].as_u64().unwrap(), false);
 }
 
 #[test]
@@ -358,5 +369,20 @@ fn exp_res_004_index_reports_a_stop_while_waiting_for_the_lock() {
         output
     });
     check_index(output, "locked");
+    fixture.check_generation(1, false);
+}
+
+#[test]
+fn exp_fresh_005_failed_index_update_reports_the_previous_generation() {
+    let fixture = Fixture::new();
+    check_index(fixture.command().output().unwrap(), "first_build");
+    fixture.edit();
+    fs::write(
+        fixture.root.join(".git/index"),
+        b"not a Git index
+",
+    )
+    .unwrap();
+    check_index(fixture.command().output().unwrap(), "failed_update");
     fixture.check_generation(1, false);
 }

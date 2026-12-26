@@ -118,5 +118,28 @@
         "phase": "lock"
       }
     }
+  },
+  "bookkeeping_refresh": {
+    "exit": 0,
+    "result": {
+      "status": "complete",
+      "outcome": "updated",
+      "generation": 2,
+      "files": {
+        "indexed": 2,
+        "skipped": 0,
+        "with_parse_errors": 0
+      }
+    }
+  },
+  "failed_update": {
+    "exit": 1,
+    "result": {
+      "status": "failed",
+      "generation": 1,
+      "failure": {
+        "code": "read_error"
+      }
+    }
   }
 }
