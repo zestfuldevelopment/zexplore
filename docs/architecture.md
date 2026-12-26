@@ -37,7 +37,7 @@ From ZE-M3 a request can carry a free-text question instead:
 }
 ```
 
-- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. `definitions` returns every symbol with the name, and that can be a complete answer. The other operations on a name start from one symbol. If several match, return them all as candidates and mark the answer partial. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
+- **Operations.** Definitions, references and literal search work from ZE-M1. Callers, callees, dependencies, impact, tests, a path between two symbols and `status` arrive in ZE-M2. `target.path` is optional and names the file that defines the symbol. `definitions` returns every symbol with the name, and that can be a complete answer. The other operations on a name start from one symbol. If several match, return them all as candidates and mark the answer partial. For `references`, list the sites of all candidates and identify the symbol each site names. A path answer uses the fewest edges, prefers a certain path to a possible one, and breaks ties by the [result order](design/graph-semantics.md#queries).
 - **The three ZE-M1 operations** are called `definitions`, `references` and `search`. The first two take `target.name` and an optional `target.path`. `search` takes `target.text` instead, for example `{"version": 1, "operation": "search", "target": {"text": "TODO"}}`. It finds that exact text within one line, with case, and is not a pattern. It returns every place where the text starts, and matches do not overlap. It searches every text file in scope, whatever its format. Text that is empty or contains a line break is `invalid`. None of the three has a depth. A request that gives a depth of 1 or more is `unsupported`, and one that gives 0 or anything else that is not a depth is `invalid`, as for every operation. The CLI and MCP accept these requests from ZE-M2. Before that, a test can pass them straight to the query engine.
 - **Nothing in a request is ignored.** An unknown field, a repeated key, a `null` or a value of the wrong type is `invalid`, at every level. Otherwise a misspelled limit would be dropped without a word. Check the text as it was received, because reading JSON first can lose a repeated key. If `correlation_id` is repeated, the error repeats neither value.
 - **Order of checks.** First JSON that cannot be read, then a malformed or repeated `correlation_id`, then a missing, malformed or repeated `version`: all `invalid`. Next, a version that zexplore does not know is `unsupported`, whatever else the request holds, because a later version can have fields and rules that this one does not know. The rule above applies to the rest of the request only after that. Unknown keys in MCP `_meta` are ignored, because other products put theirs there.
@@ -146,6 +146,33 @@ Over MCP both IDs also travel in `_meta`, under names that other products can re
 The `correlation_id` field stays, and the CLI uses only that. An MCP caller can use the key, the field or both. If both are present and differ, the request is `invalid`. It is refused before any work starts, and the error repeats neither value.
 
 zexplore returns the correlation ID in one place, the `correlation_id` field of the result body, whichever way the caller sent it. It is not in the result's `_meta`. A refused request still gets a request ID in both places, but if its correlation ID was malformed or conflicting, the result has no correlation ID.
+
+#### Standalone query
+
+Run `zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]` with one UTF-8 JSON request of at most 1 MiB on stdin. Close stdin after the request. Place flags after `query`. The working directory is the default root. Give the top directory of one Git worktree. zexplore does not look for it in parent directories.
+
+The default index directory is in the user's cache, keyed by the canonical worktree root. For a linked Git worktree this means its own root, even when Git data is shared. Use `--index-dir` to choose a directory outside the worktree. zexplore creates a missing directory with private permissions where the operating system supports them. A path within the worktree or a regular file is a launch error. At a read-only location, an existing compatible index can still answer. If no index there can be used, the result is partial with `unusable_index` and the format version if found.
+
+The order is part of the contract (EXP-API-001):
+
+1. Check the command and flags. A usage error emits a diagnostic and exits 2.
+2. Read stdin. Decide `invalid`, `unsupported` or `denied` from the request and the launch grant before inspecting the worktree or index. A refusal emits start and terminal events and one result with zero usage.
+3. Check the root and the index location for an accepted request. A bad location emits a diagnostic and exits 2, with no start event or result.
+4. Emit start and begin the query. If Git locates the worktree but cannot read its Git index, the request fails with `read_error`.
+
+Stdout carries one result as one JSON line. Stderr carries one JSON object per line. Every stderr object includes `version: 1` and an `event` name. A reader ignores unknown event names.
+
+| Event | Fields |
+| --- | --- |
+| `start` | `request_id` and `correlation_id` when valid and supplied |
+| `terminal` | The same IDs and the `status` from the stdout result |
+| `diagnostic` | A `code` and possibly numbers or fixed words, with no text from the repository, Git or the request |
+
+Use the stdout result as the outcome. Exit 0 means complete or partial, 1 means failed or denied, 2 means a usage or launch error, and 3 means the result could not be written. Exit 130 is reserved for a cancelled result. Any other exit code leaves the request outcome unknown.
+
+The first CLI increment applies the result cap and starts a wall clock on acceptance, with a 60,000 ms default launch limit. The deadline is checked during the initial worktree comparison and between update and answer. The engine uses the remaining duration at its existing checks. The next increment covers blocking work, writes and interrupts across the request. Until byte accounting covers the whole request, `bytes_read` is `unsupported` and accepted requests report it as unknown.
+
+#### MCP transport
 
 The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation) (revision 2026-07-28, documented) limits what a stdio server can send:
 

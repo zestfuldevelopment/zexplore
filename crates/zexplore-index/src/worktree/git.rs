@@ -86,6 +86,11 @@ pub(crate) struct Git<'a> {
 }
 
 impl Git<'_> {
+    pub fn is_worktree_root(&self) -> bool {
+        self.line(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])
+            .is_ok_and(|answer| answer == "true")
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new("git");
         // A caller's GIT_DIR and the like would point at another repository.

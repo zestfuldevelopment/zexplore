@@ -14,6 +14,7 @@ mod build_script;
 const ANY: Allowed = Allowed {
     files: None,
     check_until: None,
+    require_git_facts: false,
 };
 fn up_to(files: usize) -> Allowed {
     let files = Some(files);
