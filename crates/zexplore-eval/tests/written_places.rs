@@ -161,7 +161,33 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     assert_eq!(cases["shell-absent"]["status"], "partial");
     assert_eq!(cases["shell-escape"]["accounted_for"], false);
     assert_eq!(cases["shell-escape"]["undecoded"], 1);
-    for id in ["shell", "shell-absent", "shell-escape"] {
+    for id in ["empty-quotes", "backslash", "quoted", "continuation"] {
+        let case = &cases[&format!("shell-{id}")];
+        let lines = list(&files[id]["lines"]);
+        let joined = lines
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("\\\n", "")
+            .replace(['\\', '"', '\''], "");
+        assert_eq!(joined, "#!/bin/sh\necho parse");
+        assert_eq!(case["unsearched"], 1);
+        assert_eq!(case["accounted_for"], false);
+    }
+    for (id, marker) in [
+        ("hex", r"\x72"),
+        ("short-unicode", r"\u0072"),
+        ("long-unicode", r"\U00000072"),
+        ("percent", "%72"),
+        ("entity", "&#114;"),
+    ] {
+        assert!(text(&files[id]["lines"][1]).contains(marker));
+        let case = &cases[&format!("shell-{id}")];
+        assert_eq!(case["undecoded"], 1);
+        assert_eq!(case["accounted_for"], false);
+    }
+    for id in cases.keys().filter(|id| id.starts_with("shell")) {
         assert_eq!(cases[id]["not_covered"], 0);
     }
     assert_eq!(cases["unreadable"]["unsearched"], 1);
