@@ -356,7 +356,9 @@ fn with(mut request: Value, field: &str, value: Value) -> Value {
 fn subjects(result: &QueryResult) -> Vec<String> {
     let symbols = match result.answer.as_ref().unwrap() {
         Answer::Definitions { symbols } => symbols,
-        Answer::References { subjects, .. } | Answer::Callers { subjects, .. } => subjects,
+        Answer::References { subjects, .. }
+        | Answer::Callers { subjects, .. }
+        | Answer::Callees { subjects, .. } => subjects,
         Answer::Search { .. } => unreachable!(),
     };
     let id = |s: &Symbol| format!("{}#{}", s.citation.path, s.qualified_name);

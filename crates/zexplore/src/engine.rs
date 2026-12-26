@@ -65,6 +65,8 @@ pub struct Engine {
 
 #[cfg(test)]
 thread_local! {
+    /// Lets a test stop a callee query when it starts checking a class.
+    static CHECKING_CLASS: Cell<bool> = const { Cell::new(false) };
     /// The files that were parsed for their default export, so that a test can count them.
     static PARSED_FOR_DEFAULT: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -107,6 +109,7 @@ enum Need {
     Definitions,
     References,
     Callers,
+    Callees,
     /// Every text file, whatever its format.
     Text,
 }
@@ -117,6 +120,7 @@ impl Need {
             Query::Definitions { .. } => Need::Definitions,
             Query::References { .. } => Need::References,
             Query::Callers { .. } => Need::Callers,
+            Query::Callees { .. } => Need::Callees,
             Query::Search { .. } => Need::Text,
         }
     }
@@ -230,7 +234,8 @@ impl Engine {
         let path = match &accepted.query {
             Query::Definitions { path, .. }
             | Query::References { path, .. }
-            | Query::Callers { path, .. } => path.as_ref(),
+            | Query::Callers { path, .. }
+            | Query::Callees { path, .. } => path.as_ref(),
             Query::Search { .. } => None,
         };
         let bad_scope = |_| {
@@ -315,7 +320,7 @@ impl Engine {
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
         let mut whole = None;
-        if matches!(need, Need::References | Need::Callers) && narrowed.is_some() {
+        if matches!(need, Need::References | Need::Callers | Need::Callees) && narrowed.is_some() {
             let Some((indexed, listing)) = compare(grant, None, handed.take())? else {
                 return stopped();
             };
@@ -415,7 +420,9 @@ impl Engine {
                 Query::Definitions { name, .. } | Query::References { name, .. } => {
                     work.answer(name, need)
                 }
-                Query::Callers { name, depth, .. } => work.callers(name, depth.get()),
+                Query::Callers { name, depth, .. } | Query::Callees { name, depth, .. } => {
+                    work.calls(need, name, depth.get())
+                }
                 Query::Search { text } => work.search(text),
             };
             match answered {
@@ -497,6 +504,10 @@ fn empty(need: Need) -> Answer {
             subjects: vec![],
             callers: vec![],
             values: vec![],
+        },
+        Need::Callees => Answer::Callees {
+            subjects: vec![],
+            callees: vec![],
         },
         Need::Text => Answer::Search { matches: vec![] },
     }
@@ -1604,6 +1615,11 @@ impl Work<'_> {
         {
             return Ok(false);
         }
+        self.indexed_type_only(site)
+    }
+
+    /// The caller has checked that the file is current within the grant.
+    fn indexed_type_only(&mut self, site: &StoredSite) -> Result<bool, Stop> {
         let Some(types) = &mut self.caller_types else {
             return Ok(false);
         };

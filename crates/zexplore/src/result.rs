@@ -56,7 +56,7 @@ pub struct Reference<T = usize> {
     /// The qualified name of the function, method or module that contains the site. It is empty
     /// for the file's own module.
     pub from: String,
-    /// Index into the subjects for references, or the expanded symbol for callers.
+    /// Index into the subjects for references, or the target of a call.
     pub to: T,
     pub at: Position,
     pub citation: Citation,
@@ -80,7 +80,7 @@ pub struct CallSite {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Caller {
+pub struct CallHit {
     pub symbol: Symbol,
     /// Shortest distance, including paths that need a candidate.
     pub depth: u64,
@@ -89,6 +89,9 @@ pub struct Caller {
     pub class: EvidenceClass,
     pub sites: Vec<CallSite>,
 }
+
+pub type Caller = CallHit;
+pub type Callee = CallHit;
 
 /// A text match. It claims nothing about what the text means, so it has no evidence class.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -114,6 +117,10 @@ pub enum Answer {
         /// Places that may pass on a value. These are not calls.
         values: Vec<Reference<Target>>,
     },
+    Callees {
+        subjects: Vec<Symbol>,
+        callees: Vec<Callee>,
+    },
     Search {
         matches: Vec<TextMatch>,
     },
@@ -125,6 +132,7 @@ impl Answer {
             Answer::Definitions { symbols } => symbols.is_empty(),
             Answer::References { sites, .. } => sites.is_empty(),
             Answer::Callers { callers, .. } => callers.is_empty(),
+            Answer::Callees { callees, .. } => callees.is_empty(),
             Answer::Search { matches } => matches.is_empty(),
         }
     }
@@ -331,7 +339,7 @@ pub struct QueryResult {
 
 impl QueryResult {
     /// An answer from one snapshot, or from none if there is no usable index or the check of the
-    /// files stopped at its limit. It is complete only if nothing may be missing. References are complete only for exactly one subject, and this adds
+    /// files stopped at its limit. It is complete only if nothing may be missing. References and call queries need exactly one subject. This adds
     /// that gap itself. If a file changed, a limit ended the work or the index could not be used,
     /// no subject in the answer does not mean that no symbol has the name.
     pub fn answered(
@@ -342,7 +350,10 @@ impl QueryResult {
         mut reasons: Vec<Gap>,
         usage: Usage,
     ) -> QueryResult {
-        if let Answer::References { subjects, .. } | Answer::Callers { subjects, .. } = &answer {
+        if let Answer::References { subjects, .. }
+        | Answer::Callers { subjects, .. }
+        | Answer::Callees { subjects, .. } = &answer
+        {
             let unsure = |gap: &Gap| {
                 matches!(
                     gap,
