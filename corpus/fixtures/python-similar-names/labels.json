@@ -632,6 +632,25 @@
       }
     },
     {
+      "id": "callers-current-two",
+      "operation": "callers",
+      "subject": "app/config.py#parse_config",
+      "depth": 2,
+      "expected": {
+        "completeness": "partial",
+        "results": [
+          {"symbol": "app/config.py#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/loader.py#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "app/registry.py#traced.wrapper", "depth": 1, "certainty": "possible"},
+          {"symbol": "app/config.py#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "app/loader.py#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": ["e20"]
+      },
+      "note": "At depth two the cycle reaches the subject and the two branches reach start once."
+    },
+    {
       "id": "callers-current-deep",
       "operation": "callers",
       "subject": "app/config.py#parse_config",

@@ -4,6 +4,7 @@
 //! without a new recorded version of `corpus/fixtures/floors.json`.
 
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use zexplore_eval::digest;
@@ -144,4 +145,96 @@ fn exp_acc_005_a_relaxed_label_is_noticed() {
         .unwrap();
     edge["requires"] = json!("types");
     assert_ne!(floors["languages"], derived(&labelled));
+}
+
+/// EXP-ACC-003, EXP-ACC-005. Count sites once across the whole graph. Count
+/// distinct callers per query, including those reached only through candidates.
+/// The corpus reader checks the answers themselves against the labelled edges.
+#[test]
+fn exp_acc_005_caller_floors_cover_every_fixture() {
+    let floors = read(&fixtures().join("floors.json"));
+    let languages = floors["callers"]["languages"].as_object().unwrap();
+    let labelled = labelled();
+    assert_eq!(floors["version"], 3);
+    assert!(
+        languages
+            .keys()
+            .eq(floors["languages"].as_object().unwrap().keys())
+    );
+    for (language, floor) in languages {
+        let mut sites = json!({
+            "labelled": 0, "required": 0, "may_be_missed": [],
+            "dispatch": 0, "unresolvable": 0
+        });
+        let mut queries = json!({"complete": 0, "partial": 0, "certain": 0, "possible": 0});
+        let mut complete = Vec::new();
+        for (name, manifest, labels) in &labelled {
+            if manifest["languages"][0] != *language {
+                continue;
+            }
+            let calls = list(labels, "edges")
+                .iter()
+                .filter(|e| e["kind"] == "calls");
+            for edge in calls {
+                match edge["resolution"].as_str().unwrap() {
+                    "external" => continue,
+                    "unresolvable" => {
+                        add(&mut sites["unresolvable"], 1);
+                        continue;
+                    }
+                    "dispatch" => add(&mut sites["dispatch"], 1),
+                    "exact" => {}
+                    other => panic!("{name}: unexpected resolution {other}"),
+                }
+                counts(name, std::iter::once(edge), &mut sites);
+            }
+            let callers: Vec<_> = list(labels, "queries")
+                .iter()
+                .filter(|q| q["operation"] == "callers")
+                .collect();
+            assert!(callers.iter().any(|q| q["depth"] == 1), "{name}");
+            if name.ends_with("-similar-names") {
+                let subject = &callers
+                    .iter()
+                    .find(|q| q["id"] == "callers-current")
+                    .unwrap()["subject"];
+                let depths: BTreeSet<_> = callers
+                    .iter()
+                    .filter(|q| q["subject"] == *subject)
+                    .map(|q| q["depth"].as_u64().unwrap())
+                    .collect();
+                assert!(depths.is_superset(&[1, 2, 3].into()), "{name}");
+            }
+            for query in callers {
+                let expected = &query["expected"];
+                let status = expected["completeness"].as_str().unwrap();
+                add(&mut queries[status], 1);
+                if status == "complete" {
+                    complete.push(format!("{name}: {}", query["id"].as_str().unwrap()));
+                }
+                for hit in list(expected, "results") {
+                    add(&mut queries[hit["certainty"].as_str().unwrap()], 1);
+                }
+            }
+        }
+        assert_eq!(floor["sites"], sites, "{language}");
+        assert_eq!(floor["queries"], queries, "{language}");
+        // EXP-COV-003. Each complete label belongs to exactly one list. Keep
+        // duplicates visible, including an exception also counted as required.
+        let coverage = &floor["complete_answers"];
+        let of = list(coverage, "of");
+        let mut listed: Vec<_> = of.iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+        for (id, reason) in coverage["may_be_partial"].as_object().unwrap() {
+            assert!(!reason.as_str().unwrap().trim().is_empty(), "{id}");
+            listed.push(id.clone());
+        }
+        listed.sort();
+        complete.sort();
+        assert_eq!(listed, complete, "{language}");
+        assert_eq!(
+            coverage["at_least"],
+            (of.len() * 9).div_ceil(10),
+            "{language}"
+        );
+    }
 }

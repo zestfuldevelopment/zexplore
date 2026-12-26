@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "version": 2,
+  "version": 3,
   "requirement": "EXP-ACC-005",
-  "milestone": "ZE-M1",
-  "declared": "2026-12-23",
-  "changes": "Version 2 adds eleven fixtures and lowers nothing: every fact and every limit of version 1 stays. The new fixtures cover forms that version 1 had none of, and a `complete` answer was found to be false on some of them. False completeness now counts in every question, and no longer only in the labelled ones. A second floor for complete answers makes an engine that is never complete fail. No engine was scored on the new fixtures before this version was approved. The tests of one unfinished engine ran on them once before the labels were reviewed. No score was made, and no label or floor changed after it.",
-  "basis": "Each label's `requires` field. ZE-M1 has no type checker and no macro expansion, so it must settle every fact labelled `syntax`. The parser spike's scores were known when this was written, and are not the basis.",
+  "milestone": "ZE-M2",
+  "declared": "2026-12-26",
+  "changes": "Version 3 adds callers (EXP-ACC-003, EXP-ACC-005, EXP-COV-002, EXP-COV-003). Fourteen new queries cover all sixteen fixtures together with the original thirty-three. The additions come from reading the source before running callers. Every earlier label and ZE-M1 floor stands.",
+  "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
     "Grade by docs/design/graph-semantics.md, including its rule for alias tokens.",
     "Compare whole numbers, per label. Rounded rates are for display only.",
     "Every fact labelled `syntax` must be found: the right target at the labelled site, as `syntactic` or `compiler_confirmed`. One returned only as `inferred` is not found. Only the facts in `may_be_missed` may be missing, and finding one of them does not make up for missing another fact.",
     "Definitions leave out modules, which `modules_left_out` counts. References leave out the uses of modules, named ones included.",
-    "References are the labelled edges with a target, except `overrides`. A `dispatch` edge is found if the declared method is the target. A call site counts as a reference. Calls get their own floors in ZE-M2.",
-    "Wrong counts every definition or reference that the grading table calls wrong, in any evidence class. Labelled candidates of an unresolvable site may be given as `inferred` candidates. Returning that site as a reference to one of them is wrong in any class.",
+    "References are the labelled edges with a target, except `overrides`. A `dispatch` edge is found if the declared method is the target. A call site counts as a reference. The callers section also grades calls separately.",
+    "Wrong counts every definition, reference or caller that the grading table calls wrong, in any evidence class. Labelled candidates of an unresolvable site may be given as `inferred` candidates. Returning that site as a reference to one of them is wrong in any class.",
     "Overclaimed counts right targets returned with stronger evidence than the label allows.",
-    "False completeness counts every definitions or references question that is answered `complete` when the labels allow only `partial`, or while results are missing. The score asks both questions for every labelled name, so this also covers questions that no label asks.",
+    "False completeness counts every definitions, references or callers question that is answered `complete` when the labels allow only `partial`, or while results are missing. The score asks definitions and references for every labelled name and direct callers for every labelled callable, so this also covers questions that no label asks.",
     "`complete_answers` is the other side of false completeness, so that an engine that never claims `complete` fails. `of` lists the labelled queries that graph-semantics.md lets an engine without types answer `complete`, worked out from the rules and the source and not from a run. At least nine in ten of them, rounded up, must be answered `complete` and be right. `may_be_partial` gives the reason for each other one. One false `complete` fails, whatever this floor says. If the rules become narrower, the list grows and never shrinks.",
-    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions and references apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
+    "Always publish, without a floor: correct `complete` claims out of `queries.complete`, for definitions, references and callers apart; facts returned as `inferred`; disclosed and silent misses, apart; and scores by edge kind and evidence class, with counts. An empty class has no precision.",
     "A changed label or a new fixture needs a new version of this file, with a reason and explore-lead's approval, before the affected score is run. No floor is lowered to pass."
   ],
   "at_most": {
@@ -187,10 +187,125 @@
       }
     }
   },
+  "callers": {
+    "rules": [
+      "Count each calls edge with an in-snapshot target once, including dispatch to the declared method. Two sites in one function need two citations even when the caller appears once. Count calls from file scope too. Exclude external calls. Report unresolvable sites separately.",
+      "Check direct callers by symbol identity and every labelled callers query. A name and path that still match several symbols require partial with candidates. Exercise the individual identities separately.",
+      "Require each caller reachable by syntax alone at the requested depth. Compare distinct callers, shortest depth, certainty, sites and evidence. Report certain and possible recall separately. An omitted candidate or a miss requiring types, expansion or runtime evidence is allowed only in a partial answer.",
+      "The global zero limits apply to every answer. A wrong caller, a value handoff reported as a call, a possible path called certain, or a complete answer missing any caller or site fails. A verified empty answer needs complete coverage and not_proof_of_unused.",
+      "For complete answers require nine in ten of the listed queries per language, rounded up, as for references. Each other complete label has a reason below. These exceptions allow partial answers only."
+    ],
+    "languages": {
+      "python": {
+        "basis": "Lexical calls, decorators and the declared self method follow from syntax. Two receiver bindings require types. Calls through parameters or unknown objects can remain open.",
+        "sites": {
+          "labelled": 37,
+          "required": 35,
+          "may_be_missed": [
+            "python-members: e15",
+            "python-similar-names: e24"
+          ],
+          "dispatch": 1,
+          "unresolvable": 11
+        },
+        "queries": {
+          "complete": 6,
+          "partial": 18,
+          "certain": 29,
+          "possible": 16
+        },
+        "complete_answers": {
+          "at_least": 5,
+          "of": [
+            "python-bindings-and-mentions: callers-deepen",
+            "python-lines-crlf: callers-parse-config",
+            "python-lines-lf: callers-parse-config",
+            "python-members: callers-create",
+            "python-renamed-value: callers-unused"
+          ],
+          "may_be_partial": {
+            "python-similar-names: callers-unused": "Ruling out the computed getattr in load_by_kind needs proof that legacy cannot supply this function."
+          }
+        }
+      },
+      "rust": {
+        "basis": "Require all fifteen syntax sites, including the macro invocation. Three more calls need expansion and three need receiver types. The two function pointer calls have no fixed target. Without compiler data unexpanded macros prevent complete answers.",
+        "sites": {
+          "labelled": 21,
+          "required": 15,
+          "may_be_missed": [
+            "rust-paths-and-patterns: e39",
+            "rust-similar-names: e4",
+            "rust-similar-names: e6",
+            "rust-similar-names: e7",
+            "rust-similar-names: e31",
+            "rust-similar-names: e33"
+          ],
+          "dispatch": 2,
+          "unresolvable": 2
+        },
+        "queries": {
+          "complete": 6,
+          "partial": 2,
+          "certain": 19,
+          "possible": 4
+        },
+        "complete_answers": {
+          "at_least": 0,
+          "of": [],
+          "may_be_partial": {
+            "rust-paths-and-patterns: callers-trait-level": "Unexpanded Rust macros",
+            "rust-similar-names: callers-current": "Unexpanded Rust macros",
+            "rust-similar-names: callers-current-two": "Unexpanded Rust macros",
+            "rust-similar-names: callers-current-deep": "Unexpanded Rust macros",
+            "rust-similar-names: callers-unused": "Unexpanded Rust macros",
+            "rust-similar-names: callers-file-read": "Unexpanded Rust macros"
+          }
+        }
+      },
+      "typescript": {
+        "basis": "Require module aliases, fixed keys and the declared this method. Five sites require type information for a receiver or loaded module. Computed calls, any receivers and function parameters can remain open.",
+        "sites": {
+          "labelled": 36,
+          "required": 31,
+          "may_be_missed": [
+            "typescript-access-forms: e6",
+            "typescript-access-forms: e11",
+            "typescript-members: e24",
+            "typescript-similar-names: e26",
+            "typescript-similar-names: e28"
+          ],
+          "dispatch": 3,
+          "unresolvable": 6
+        },
+        "queries": {
+          "complete": 8,
+          "partial": 7,
+          "certain": 24,
+          "possible": 14
+        },
+        "complete_answers": {
+          "at_least": 4,
+          "of": [
+            "typescript-members: callers-create",
+            "typescript-members: callers-square",
+            "typescript-star-exports: callers-legacy",
+            "typescript-typed-values: callers-apply"
+          ],
+          "may_be_partial": {
+            "typescript-access-forms: callers-subclass-method": "Dispatch in growAll requires types.",
+            "typescript-access-forms: callers-current": "The other parseConfig call through the dynamically imported module needs types to exclude it.",
+            "typescript-similar-names: callers-unused": "Ruling out handlers[name] needs the contents of the table.",
+            "typescript-similar-names: callers-file-read": "The receiver of read in readAny needs types."
+          }
+        }
+      }
+    }
+  },
   "fixtures": {
     "python-bindings-and-mentions": {
       "manifest_sha256": "c6e6060f32343c4d3502ebfe5336aa5f61d8e2fe59134f053254691e6d86ed0a",
-      "labels_sha256": "43738991afb280de844b4db88ab4ae7d8fa714e335966963b1241880d23f4c6e"
+      "labels_sha256": "5bdeb2358b3aa905c3b734706f6dd217f7bd0ecf961c694e1daa7e88228fb47d"
     },
     "python-broken-file": {
       "manifest_sha256": "acf6b5e76fb9c21bc4f5eb24e48beef989b89050d7ecb66afaa5d29803175436",
@@ -198,11 +313,11 @@
     },
     "python-lines-crlf": {
       "manifest_sha256": "be19c9f6f587f61ab64ebc0cb9fcc45fd6e6d765fa275596d55316d3939e59a3",
-      "labels_sha256": "a7d8cf5b38dff47d8d0fbf5323f1382725588976ffaf19185360680bc0780860"
+      "labels_sha256": "5015ba074c499a3c96a0beed3a3a4293a4441f35d33eae24614043c95f05e9e0"
     },
     "python-lines-lf": {
       "manifest_sha256": "936d1c1656fe2f39bf27cedf3ed0ccf6970eb63cb8c7ae2a3e58323bd5aaf442",
-      "labels_sha256": "8e5c371e5d261aaae969b03570eb9343d8b521f6b4562a52e8586a47f2efc956"
+      "labels_sha256": "d918719290172683b20f618dd379c087635bff7ef761556a8b05344b5d63814b"
     },
     "python-members": {
       "manifest_sha256": "b222519225f69909e3fb571f0dcd8861c3842d2ce9180f59c6e0c038c58d2f00",
@@ -214,7 +329,7 @@
     },
     "python-similar-names": {
       "manifest_sha256": "963864b401307fa6aa9cc25b799fdfcb5f2fd21d302da05c227de32d74c3527a",
-      "labels_sha256": "43f8f0db3319d4643c73cda9c6a35764fd6f6608c5b51f78b0f19124cab233dc"
+      "labels_sha256": "f32f430ecd05c25d9e7e1b81c947921abf21e528409d662ae71d644d6c0dff27"
     },
     "python-unknown-empty": {
       "manifest_sha256": "d7bf2caefaa9d93eec0c5bebb21480b966d4f6afb203909e4eb384d7d03a4508",
@@ -226,23 +341,23 @@
     },
     "rust-paths-and-patterns": {
       "manifest_sha256": "df70694908928ce57eb1748d8f2cf5f9abaf40f39f02b4bb8df56cdda19a60a5",
-      "labels_sha256": "27db2cfc3d150c8b44365158e95200a8281d364e3fa648acc59b75eb829f556b"
+      "labels_sha256": "71bdf2fcfb2a45c5b84dd9b1cd62661e3db7d9bfd2da069b4aa15b6f29b573c7"
     },
     "rust-similar-names": {
       "manifest_sha256": "21d13ab74c5f034b4dfbf484b3df3224e0a1fd168029061d3f992968181d5995",
-      "labels_sha256": "295c4f8be77a1e39ac5644369b52a8836aaa03c8117e6929bf146d3e6793290a"
+      "labels_sha256": "e25236db222009cad15c422bb286cf7c0915aa8fdc1782b17df2337c10cd4e64"
     },
     "typescript-access-forms": {
       "manifest_sha256": "0525e653f72d40089915f494103e8088c0faef5b17ab06ac57339d83a8a357b4",
-      "labels_sha256": "b39fa4630d402a368d31c7dcdec0715d0494e6e07bfc6bd45ff9fb3dd28636ca"
+      "labels_sha256": "116dcd0a2bdb6fd06525d7ff587187f0aa8525e135e92408503e498dd298ce21"
     },
     "typescript-members": {
       "manifest_sha256": "2c090ea030d3ba7ba681b2884be46df4c8647006182f7f7e74e0052ae2f0bffd",
-      "labels_sha256": "4134930a99b43308fff5e43d2a5f135a6faad2ec61d134d72062cc422cd21af6"
+      "labels_sha256": "f7e50580be0f14a03222bafe6ac807e1691b01fa48868e3d5a8cb24914da3b7a"
     },
     "typescript-similar-names": {
       "manifest_sha256": "fadf79d610bc25f7735bf28724ce6283ded4afb008165189e4a97c2431e13879",
-      "labels_sha256": "c9dc631ba3edf46b061babccdee35e4232f1fcaaa2fc5e89dc38cb726b99c862"
+      "labels_sha256": "62c1b55c916ba41c857c74b5c20e00298b32d13a340fa66daabc8ac1b20632ea"
     },
     "typescript-star-exports": {
       "manifest_sha256": "79d4fa20100ac254d0464905925ff5dc370aabf129872351bdabb958e39617f3",

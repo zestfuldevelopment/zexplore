@@ -928,6 +928,18 @@
         "results": [{"symbol": "src/uses.rs#level", "depth": 1, "certainty": "possible"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-code",
+      "operation": "callers",
+      "subject": "src/uses.rs#code",
+      "depth": 1,
+      "expected": {
+        "completeness": "partial",
+        "results": [{"symbol": "src/uses.rs#run", "depth": 1, "certainty": "possible"}],
+        "blockers": ["e44"]
+      },
+      "note": "run_code passes code at e47. The call through the function pointer in run needs runtime evidence."
     }
   ]
 }

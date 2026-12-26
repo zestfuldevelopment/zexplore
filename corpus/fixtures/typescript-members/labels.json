@@ -698,6 +698,14 @@
         "results": [{"symbol": "src/uses.ts#make", "depth": 1, "certainty": "certain"}],
         "blockers": []
       }
+    },
+    {
+      "id": "callers-square",
+      "operation": "callers",
+      "subject": "src/shapes.ts#Square",
+      "depth": 1,
+      "expected": {"completeness": "complete", "results": [], "blockers": []},
+      "note": "Square is imported at e18 and used only as a parameter type at e19. No code constructs it."
     }
   ]
 }

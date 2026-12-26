@@ -766,6 +766,25 @@
       }
     },
     {
+      "id": "callers-current-two",
+      "operation": "callers",
+      "subject": "src/config.rs#parse_config",
+      "depth": 2,
+      "expected": {
+        "completeness": "complete",
+        "results": [
+          {"symbol": "src/config.rs#include", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/generated.rs#describe", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#load", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/loader.rs#reload", "depth": 1, "certainty": "certain"},
+          {"symbol": "src/config.rs#parse_config", "depth": 2, "certainty": "certain"},
+          {"symbol": "src/loader.rs#start", "depth": 2, "certainty": "certain"}
+        ],
+        "blockers": []
+      },
+      "note": "At depth two the cycle reaches the subject and the two branches reach start once."
+    },
+    {
       "id": "callers-current-deep",
       "operation": "callers",
       "subject": "src/config.rs#parse_config",
