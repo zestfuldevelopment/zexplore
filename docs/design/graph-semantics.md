@@ -383,6 +383,8 @@ A parse error or unsupported file elsewhere in the grant can hide an incoming ca
 
 Expand the subject and each symbol whose shortest distance is less than the depth limit, including possible callees. A symbol first reached at the limit contributes a result without expanding its body. An unresolvable call in any expanded body keeps the answer `partial`, even with a list of candidates. A dispatch with a known declared target also needs all possible implementations accounted for. The file, freshness, limit and Rust macro rules still apply (EXP-COV-002).
 
+When a `callees` answer names one subject and gives only `unsupported_files`, `parse_errors` or `skipped_files`, no expanded indexed body has an open or inferred outgoing call.
+
 In both Python line-ending fixtures, `run_line` calls `run` and passes `parse_config_line` as a value. At depth one only `run` is a callee. At depth two the call through `parser` inside `run` makes the answer partial and `parse_config_line` is possible. An unrelated open call elsewhere, a value handoff alone or a data file naming the function adds no outgoing call or gap.
 
 With a grant for the whole repository, a call proved external adds no in-snapshot result or gap. In `python-similar-names`, the legacy `parse_config` calls only the builtin `len`, so its direct callees are verified empty. In `python-unknown-empty`, `evaluate` has no identified callee but the expression passed to `eval` can run arbitrary code. Its empty list means unknown (EXP-COV-003).
