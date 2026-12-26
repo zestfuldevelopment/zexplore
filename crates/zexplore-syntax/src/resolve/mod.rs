@@ -401,7 +401,7 @@ impl<'a> Tables<'a> {
         tables.evaluator_names = tables.names_of_evaluators();
         tables.unnamed = tables.unnamed_classes();
         let mut scopes = tables.files.iter().flat_map(|file| &file.facts.scopes);
-        tables.any_unread = scopes.any(|s| s.unread_members || s.unread_statics);
+        tables.any_unread = scopes.any(|s| !s.computed_class_members.is_empty());
         tables
     }
 

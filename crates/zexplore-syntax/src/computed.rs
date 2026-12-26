@@ -5,9 +5,10 @@
 //! name is computed is noted here. Copies such as `{ ...obj }` keep the names of the members, so
 //! a use through one is a use by name or another such place.
 
+use std::collections::BTreeMap;
 use tree_sitter::Node;
 
-use crate::facts::{ComputedMember, ComputedMembers, Language};
+use crate::facts::{ClassKeyValue, ComputedMember, ComputedMembers, ConstantKey, Language};
 use crate::passed_on::{At, each_node, position};
 
 pub(crate) fn members(root: Node, language: Language, source: &[u8]) -> ComputedMembers {
@@ -23,8 +24,24 @@ pub(crate) fn members(root: Node, language: Language, source: &[u8]) -> Computed
         let place = match language {
             Language::Python => in_python(here, source, &patches),
             _ => {
-                if let Some(name) = constant(here, source) {
-                    found.constants.push(position(name));
+                if let Some((name, key)) = constant(here, source) {
+                    let at = position(name);
+                    found.constants.push(at);
+                    found.key_values.extend(key.map(|key| ClassKeyValue {
+                        at,
+                        member: None,
+                        key,
+                    }));
+                }
+                if let Some((name, keys)) = constant_object(here, source) {
+                    let at = position(name);
+                    found
+                        .key_values
+                        .extend(keys.into_iter().map(|(member, key)| ClassKeyValue {
+                            at,
+                            member: Some(member),
+                            key,
+                        }));
                 }
                 in_typescript(here, source)
             }
@@ -918,22 +935,85 @@ fn is_kept(here: At, source: &[u8]) -> bool {
 /// The name of a constant or of an enum's member whose value is written out, so that a key of that
 /// name is no computed one: `const SLOT = "slot"`. A symbol is never the name of a method that
 /// has a name.
-fn constant<'t>(here: At<'_, 't>, source: &[u8]) -> Option<Node<'t>> {
+fn constant<'t>(here: At<'_, 't>, source: &[u8]) -> Option<(Node<'t>, Option<ConstantKey>)> {
     let node = here.node;
     let (name, value) = match node.kind() {
         "variable_declarator" => {
-            let declaration = here.parent()?.node;
-            let is_const = declaration.child(0).is_some_and(|c| c.kind() == "const");
-            let name = field(node, "name").filter(|n| is_const && n.kind() == "identifier")?;
-            (name, unwrapped(field(node, "value")?))
+            let (name, value) = const_binding(here)?;
+            (name, unwrapped(value))
         }
         "enum_assignment" => (field(node, "name")?, field(node, "value")?),
         // Without a value it is a number.
-        "property_identifier" if here.parent()?.node.kind() == "enum_body" => return Some(node),
+        "property_identifier" if here.parent()?.node.kind() == "enum_body" => {
+            return Some((node, Some(ConstantKey::Number)));
+        }
         _ => return None,
     };
     let is_symbol = value.kind() == "call_expression"
         && field(value, "function")
             .is_some_and(|f| matches!(&source[f.byte_range()], b"Symbol" | b"Symbol.for"));
-    (is_symbol || key_kind(value, source) != Key::Computed).then_some(name)
+    let kind = key_kind(value, source);
+    if !is_symbol && kind == Key::Computed {
+        return None;
+    }
+    Some((name, literal_key(value, source)))
+}
+
+fn const_binding<'t>(here: At<'_, 't>) -> Option<(Node<'t>, Node<'t>)> {
+    let node = here.node;
+    let declaration = here.parent()?.node;
+    let is_const = node.kind() == "variable_declarator"
+        && declaration.child(0).is_some_and(|c| c.kind() == "const");
+    let name = field(node, "name").filter(|n| is_const && n.kind() == "identifier")?;
+    Some((name, field(node, "value")?))
+}
+
+/// The literal properties of an `as const` object. A spread or another declaration of a key
+/// can give it a different value, so only objects with distinct, written keys are read here.
+fn constant_object<'t>(
+    here: At<'_, 't>,
+    source: &[u8],
+) -> Option<(Node<'t>, BTreeMap<String, ConstantKey>)> {
+    let (name, value) = const_binding(here)?;
+    let mut cursor = value.walk();
+    if value.kind() != "as_expression" || !value.children(&mut cursor).any(|c| c.kind() == "const")
+    {
+        return None;
+    }
+    let object = value
+        .named_child(0)
+        .filter(|node| node.kind() == "object")?;
+    let mut keys = BTreeMap::new();
+    let mut cursor = object.walk();
+    for pair in object
+        .named_children(&mut cursor)
+        .filter(|node| node.kind() != "comment")
+    {
+        let key = field(pair, "key").filter(|key| key.kind() == "property_identifier")?;
+        let key = std::str::from_utf8(&source[key.byte_range()])
+            .ok()?
+            .to_owned();
+        let value = literal_key(field(pair, "value")?, source)?;
+        if keys.insert(key, value).is_some() {
+            return None;
+        }
+    }
+    Some((name, keys))
+}
+
+fn literal_key(value: Node, source: &[u8]) -> Option<ConstantKey> {
+    let written = &source[value.byte_range()];
+    if is_plain_string(value) {
+        // A template normalizes CRLF at run time. Leave it open if the bytes need conversion.
+        std::str::from_utf8(written).ok().and_then(|text| {
+            let inner = text.get(1..text.len().checked_sub(1)?)?;
+            (!inner.contains('\r')).then(|| ConstantKey::Written(inner.to_owned()))
+        })
+    } else if value.kind() == "number" && key_kind(value, source) == Key::Written {
+        std::str::from_utf8(written)
+            .ok()
+            .map(|text| ConstantKey::Written(text.to_owned()))
+    } else {
+        is_number(value, source).then_some(ConstantKey::Number)
+    }
 }
