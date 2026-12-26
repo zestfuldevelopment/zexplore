@@ -593,6 +593,18 @@ A load counts like an import: `require("@/first")`, `import_module("first")` or 
 - a name in a compressed file outside the folder, or the import of a whole module in a compiled one
 - an import that gets its file from a tool under a name that no file or folder here has, such as a bundler's alias `#kit` for `src/tools.ts`
 
+#### Text in a language without a parser
+
+Check each whole name, including aliases, in three ways. Keep the existing treatment of non-text files and invalid UTF-8.
+
+1. Search the text as written.
+2. Search again after removing escaped line breaks (backslash followed by LF or CRLF), single and double quotes and backslashes. This catches `pa""rse`, `pa\rse`, `'pa'rse` and `pa` joined to `rse` across an escaped line break. A match in either of these searches leaves the file unsearched for uses and forces false.
+3. Return to the original text. Preserve possible escapes before removing backslashes. Treat each escape as one unknown character and apply the same removals to the remaining text. Compare whole words again. If a word with unknown characters could equal the name, count the file as undecoded for that name and require false. An unrelated escape leaves the statement unchanged.
+
+Recognize a backslash with digits, a backslash with `x`, `u` or `U` and hexadecimal digits, `%` with two hexadecimal digits, and numeric character references such as `&#114;` and `&#x72;`. The value and number base are immaterial. Try every possible length when the end is ambiguous. For example, `\1622` could be one unknown character, or one followed by `2`, `22` or `622`. For a name with non-ASCII letters, also allow a run of `%hh` or `\xhh` byte escapes to stand for one character.
+
+The shell examples share a path and a `files.digest`. The answer stays partial with `unsupported_files`. For `parse`, the statement can be true for `parse_all`, the backreference in `sed 's/\(a\)/\1/'`, `%actor_id` and `pa%72ses`. Their whole words cannot spell `parse`. In contrast, `pa\162se` and `pa%72se` can both spell it. So can five escapes in a row, even without a single literal letter. A name computed at run time from separate values need never be written.
+
 #### Limits on mentions
 
 Group mentions by file and kind. Give the citation once and list the places as pairs of line and byte column. By default, `limits.mentions` allows **300 places in total** across strings and data files that themselves make the answer partial (`name_in_string` or `name_in_data_file`). Keep all comments and other mentions, even if the answer is partial for another reason. A cut forces the written-place statement to false. Report the omitted places in the count and the first ones in the sample. The ordinary `results` limit is independent.
@@ -605,10 +617,6 @@ The full list can be large. For example, at depth one the part kept in full for 
 
 - In `runtime-name`, calling `lookup("rse", text)` runs `parse`. The parser cannot tell which property the caller will select. The answer stays partial with `unresolved_sites`, even though no written place is missing.
 - In `image`, a GIF comment contains `parse`. The answer excludes the image and counts one file in `files.not_covered`. The shell script in `shell` can invoke the function. It counts as unsearched and forces false.
-
-For text in a language the parser does not read, look for each whole name twice. Check the text as written. Then remove escaped line breaks (backslash followed by LF or CRLF), single and double quotes and backslashes and check again. A match in either pass leaves the file unsearched for uses and forces false. A backslash followed by a digit, `x`, `u` or `U`, a percent sign followed by two hexadecimal digits, or `&#` can introduce encoded text. Count such a file as undecoded and require false even without a match. Keep the existing treatment of non-text and invalid UTF-8.
-
-The shell examples share a path and a `files.digest`. Printing `parse_all` alone leaves no whole word `parse` in either pass, so the statement can be true while `unsupported_files` keeps the answer partial. Each of `pa""rse`, `pa\rse`, `'pa'rse` and `pa` joined to `rse` across an escaped newline writes `parse`. A literal search misses them. The octal escape in `printf 'pa\162se'` needs the encoded-text rule. That rule also covers possible encodings that the shell itself may leave unchanged. A name computed at run time from separate values need never be written.
 
 `other_places` lists tokens that provably refer to something else. Do not count them as uses, mentions or gaps. A path selects the intended definition even when another file calls its own `parse`. A parameter shadows the import only inside its function. A literal key and a call on a typed `Reader` belong to neither the imported function nor its callers. An optional fourth element in a use gives the spelling of an alias.
 
