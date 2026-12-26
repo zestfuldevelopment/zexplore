@@ -44,8 +44,14 @@
 {"id":"search-positive-depth","stdin":"{\"version\":1,\"operation\":\"search\",\"target\":{\"text\":\"return load()\"},\"scope\":[\"a.py\"],\"depth\":1}"}
 {"id":"invalid-utf8","stdin_hex":"7bff7d"}
 {"id":"input-over-one-mib","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","pad_stdin_to_bytes":1048577}
+{"id":"malformed-before-root-check","stdin":"{","argv":["query","--root","missing-worktree"]}
+{"id":"unsupported-before-index-dir-check","stdin":"{\"version\":999,\"operation\":\"future_operation\"}","argv":["query","--index-dir","$SCRATCH/index-file"],"scenario":"index-dir-is-file"}
 {"id":"missing-subcommand","stdin":"","argv":[]}
 {"id":"unknown-subcommand","stdin":"","argv":["unknown-command"]}
 {"id":"request-as-argument","stdin":"","argv":["query","{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}"]}
-{"id":"read-error-after-acceptance","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","scenario":"after-start-io-failure"}
+{"id":"flag-before-subcommand","stdin":"","argv":["--root",".","query"]}
+{"id":"root-is-worktree-subdirectory","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","argv":["query","--root","child"],"scenario":"worktree-has-child-directory"}
+{"id":"index-dir-is-file","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","argv":["query","--index-dir","$SCRATCH/index-file"],"scenario":"index-dir-is-file"}
+{"id":"index-dir-inside-worktree","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","argv":["query","--index-dir","inside-index"]}
+{"id":"read-error-after-acceptance","stdin":"{\"version\":1,\"operation\":\"definitions\",\"target\":{\"name\":\"load\"}}","scenario":"corrupt-git-index"}
 {"id":"unknown-failure-code-at-client","client_input":"docs/samples/results/unknown-failure-code.json"}

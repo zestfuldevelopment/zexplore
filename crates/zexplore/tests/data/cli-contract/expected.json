@@ -152,6 +152,7 @@
           "evidence_class": "syntactic"
         }
       ],
+      "sites": [],
       "completeness": {
         "complete": false,
         "reason_codes": [
@@ -296,6 +297,13 @@
     },
     "input-over-one-mib": {
       "code": "invalid"
+    },
+    "malformed-before-root-check": {
+      "code": "invalid"
+    },
+    "unsupported-before-index-dir-check": {
+      "code": "unsupported",
+      "part": "version"
     }
   },
   "correlations": {
@@ -340,7 +348,11 @@
   "cli_usage_errors": [
     "missing-subcommand",
     "unknown-subcommand",
-    "request-as-argument"
+    "request-as-argument",
+    "flag-before-subcommand",
+    "root-is-worktree-subdirectory",
+    "index-dir-is-file",
+    "index-dir-inside-worktree"
   ],
   "accepted_failures": {
     "read-error-after-acceptance": {
