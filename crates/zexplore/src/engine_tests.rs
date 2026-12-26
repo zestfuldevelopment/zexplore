@@ -1668,6 +1668,20 @@ fn exp_cov_003_zexp_181_method_decorators_that_may_escape_stay_open() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// EXP-ACC-005, ZEXP-181. The python-members label `callers-create` names one caller.
+#[test]
+fn exp_acc_005_zexp_181_the_labelled_create_method_has_one_caller() {
+    let shapes = include_str!("../../../corpus/fixtures/python-members/files/shapes.py");
+    let uses = include_str!("../../../corpus/fixtures/python-members/files/uses.py");
+    let project = records::resolved(
+        "callers-create",
+        &[("shapes.py", shapes), ("uses.py", uses)],
+    );
+    let result = project.ask(in_file("create", "shapes.py"));
+    assert_eq!(result.status, Status::Complete, "{:?}", gaps(&result));
+    assert_eq!(sites(&result), ["calls uses.py:17:18"]);
+}
+
 /// An unchanged method can lose its built-in decorator proof when another file writes to builtins.
 #[test]
 fn exp_cov_003_exp_det_002_zexp_181_an_update_can_take_back_a_decorator_proof() {
