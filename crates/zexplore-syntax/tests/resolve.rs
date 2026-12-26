@@ -17,7 +17,7 @@ use zexplore_syntax::evidence::EvidenceClass;
 use zexplore_syntax::facts::{FileFacts, Position, SymbolKind};
 use zexplore_syntax::resolve::{Key, Resolved, resolve, resolve_on};
 
-const FIXTURES: [&str; 16] = [
+const FIXTURES: [&str; 17] = [
     "python-bindings-and-mentions",
     "python-broken-file",
     "python-lines-crlf",
@@ -31,6 +31,7 @@ const FIXTURES: [&str; 16] = [
     "rust-similar-names",
     "typescript-access-forms",
     "typescript-members",
+    "typescript-paths",
     "typescript-similar-names",
     "typescript-star-exports",
     "typescript-typed-values",
@@ -43,6 +44,18 @@ const KNOWN_FAILURES: [(&str, &str); 0] = [];
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/fixtures")
+}
+
+#[test]
+fn exp_acc_005_resolver_fixtures_match_every_corpus_folder() {
+    let mut folders: Vec<_> = std::fs::read_dir(corpus())
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    folders.sort();
+    assert_eq!(folders, FIXTURES);
 }
 
 fn json(path: PathBuf) -> Value {
