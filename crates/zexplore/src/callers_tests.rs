@@ -1,6 +1,9 @@
 use super::*;
-use crate::result::{Caller, Certainty};
+use crate::result::{CallHit, Certainty};
 use records::resolved;
+
+#[path = "callees_tests.rs"]
+mod callees;
 
 fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
     let mut accepted = project.accepted(request);
@@ -20,11 +23,12 @@ fn ask(project: &Project, request: Value, depth: u64) -> QueryResult {
     result
 }
 
-fn hits(result: &QueryResult) -> &[Caller] {
-    let Some(Answer::Callers { callers, .. }) = &result.answer else {
-        panic!()
-    };
-    callers
+fn hits(result: &QueryResult) -> &[CallHit] {
+    match result.answer.as_ref().unwrap() {
+        Answer::Callers { callers, .. } => callers,
+        Answer::Callees { callees, .. } => callees,
+        _ => panic!("expected a call query"),
+    }
 }
 
 #[test]
@@ -86,7 +90,7 @@ fn check_empty(result: &QueryResult) {
             .notes
             .iter()
             .any(|n| n.code == NoteCode::NotProofOfUnused),
-        empty && complete
+        empty && complete && matches!(result.answer, Some(Answer::Callers { .. }))
     );
 }
 
@@ -228,7 +232,7 @@ fn check_query(
         let answer = list(expected, "results")
             .iter()
             .find(|r| r["symbol"] == from)
-            .unwrap_or_else(|| panic!("{question} wrong caller {from}"));
+            .unwrap_or_else(|| panic!("{question} wrong result {from}"));
         assert_eq!(answer["depth"], hit.depth, "{question} {from}");
         match hit.certainty {
             Certainty::Certain => {
@@ -249,7 +253,7 @@ fn check_query(
         assert_eq!(
             found.len(),
             list(expected, "results").len(),
-            "{question} missing caller"
+            "{question} missing result"
         );
     }
 }
@@ -359,9 +363,13 @@ fn exp_acc_005_callers_against_every_label() {
         }
     }
     assert_eq!(count, 47);
+    check_floors("callers", &floors, scores);
+}
+
+fn check_floors(operation: &str, floors: &Value, scores: BTreeMap<String, Score>) {
     let mut below = vec![];
     for (language, score) in scores {
-        let floor = &floors["callers"]["languages"][&language];
+        let floor = &floors[operation]["languages"][&language];
 
         assert!(
             score
@@ -390,7 +398,7 @@ fn exp_acc_005_callers_against_every_label() {
             ));
         }
     }
-    assert!(below.is_empty(), "below caller floors: {below:?}");
+    assert!(below.is_empty(), "below {operation} floors: {below:?}");
 }
 
 /// The direct dynamic call is possible. The longer path through middle
@@ -426,6 +434,22 @@ fn exp_acc_003_a_better_path_does_not_replace_the_shortest_distance() {
     ];
     let p = Project::new("longer", &[("a.py", code)], &edges);
     for depth in 1..=3 {
+        let forward = callees::outgoing(&p, references("run"), depth);
+        let parse = hits(&forward)
+            .iter()
+            .find(|h| id(&h.symbol) == "a.py#parse")
+            .unwrap();
+        assert_eq!(parse.depth, 1);
+        assert_eq!(parse.sites.len(), if depth == 1 { 1 } else { 2 });
+        assert_eq!(
+            parse.certainty,
+            if depth == 1 {
+                Certainty::Possible
+            } else {
+                Certainty::Certain
+            }
+        );
+        assert_eq!(forward.status, Status::Partial);
         let result = ask(&p, references("parse"), depth);
         assert_eq!(result.status, Status::Partial);
         for (name, minimum) in [("run", 1), ("outer", 2)] {

@@ -1,8 +1,12 @@
-//! EXP-ACC-003. Follow incoming calls in one view. A symbol's shortest
+//! EXP-ACC-003. Follow calls in either direction in one view. A symbol's shortest
 //! distance and the best evidence within the requested depth can differ.
 use super::*;
-use crate::result::{CallSite, Caller, Certainty, Target};
+use crate::result::{CallHit, CallSite, Certainty, Target};
 use std::collections::{VecDeque, btree_map::Entry};
+use zexplore_index::store::StoredCall;
+
+#[path = "callees.rs"]
+mod callees;
 
 fn identity(d: &StoredDefinition) -> Target {
     Target {
@@ -12,15 +16,16 @@ fn identity(d: &StoredDefinition) -> Target {
 }
 
 struct Step {
-    caller: Target,
+    next: Target,
     certainty: Certainty,
     class: EvidenceClass,
 }
 
 #[derive(Default)]
 struct Walk {
-    hits: BTreeMap<Target, Caller>,
+    hits: BTreeMap<Target, CallHit>,
     values: Vec<Reference<Target>>,
+    open: Vec<StoredSite>,
     gaps: Vec<Gap>,
     left: usize,
     truncated: bool,
@@ -35,9 +40,53 @@ impl Walk {
         }
     }
 
-    /// Read and cite each incoming edge once, even if a better path later
-    /// needs to follow it again.
-    fn expand(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
+    /// A new result costs one symbol and its first site. A later site
+    /// costs one, even on a longer path to the same symbol.
+    fn record(
+        &mut self,
+        work: &Work<'_>,
+        symbol_id: Target,
+        to: Target,
+        call: StoredCall,
+    ) -> Result<Option<Step>, Stop> {
+        let site = call.site;
+        let class = site.class;
+        let certainty = if call.declared && class <= EvidenceClass::Syntactic {
+            Certainty::Certain
+        } else {
+            Certainty::Possible
+        };
+        let cost = 1 + usize::from(!self.hits.contains_key(&symbol_id));
+        if cost > self.left {
+            self.truncated = true;
+            return Ok(None);
+        }
+        self.left -= cost;
+        let hit = match self.hits.entry(symbol_id.clone()) {
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(v) => {
+                let symbol = symbol(definition(work, &symbol_id)?)?;
+                v.insert(CallHit {
+                    symbol,
+                    depth: u64::MAX,
+                    certainty: Certainty::Possible,
+                    class: EvidenceClass::Unresolved,
+                    sites: vec![],
+                })
+            }
+        };
+        hit.sites.push(CallSite {
+            site: reference(to, site)?,
+            certainty,
+        });
+        Ok(Some(Step {
+            next: symbol_id,
+            certainty,
+            class,
+        }))
+    }
+
+    fn incoming(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
         self.add_gaps(work.coverage(
             &subject.name.text,
@@ -52,50 +101,17 @@ impl Walk {
             if work.is_late() {
                 break;
             }
-            let site = call.site;
             let caller = Target {
-                path: site.path.clone(),
-                qualified_name: site.from.clone().unwrap_or_default(),
+                path: call.site.path.clone(),
+                qualified_name: call.site.from.clone().unwrap_or_default(),
             };
-            let class = site.class;
-            let certainty = if call.declared && class <= EvidenceClass::Syntactic {
-                Certainty::Certain
-            } else {
-                Certainty::Possible
-            };
-            // Count both a new caller and its first site. Never return a
-            // caller without the call that led to it.
-            let cost = 1 + usize::from(!self.hits.contains_key(&caller));
-            if cost > self.left {
-                self.truncated = true;
+            if call.open || call.site.class >= EvidenceClass::Inferred {
+                open.push(call.site.clone());
+            }
+            let Some(step) = self.record(work, caller, id.clone(), call)? else {
                 break;
-            }
-            self.left -= cost;
-            if call.open || class >= EvidenceClass::Inferred {
-                open.push(site.clone());
-            }
-            let hit = match self.hits.entry(caller.clone()) {
-                Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => {
-                    let symbol = symbol(definition(work, &caller)?)?;
-                    v.insert(Caller {
-                        symbol,
-                        depth: u64::MAX,
-                        certainty: Certainty::Possible,
-                        class: EvidenceClass::Unresolved,
-                        sites: vec![],
-                    })
-                }
             };
-            hit.sites.push(CallSite {
-                site: reference(id.clone(), site)?,
-                certainty,
-            });
-            steps.push(Step {
-                caller,
-                certainty,
-                class,
-            });
+            steps.push(step);
         }
         // A candidate reached under another name may be absent from a
         // lookup by spelling.
@@ -114,7 +130,13 @@ impl Walk {
         Ok(steps)
     }
 
-    fn traverse(&mut self, work: &mut Work<'_>, start: Target, depth: u64) -> Result<(), Stop> {
+    fn traverse(
+        &mut self,
+        work: &mut Work<'_>,
+        start: Target,
+        depth: u64,
+        need: Need,
+    ) -> Result<(), Stop> {
         let mut graph = BTreeMap::new();
         let best = (Certainty::Certain, EvidenceClass::CompilerConfirmed);
         let mut queue = VecDeque::from([(start, 0, best)]);
@@ -132,15 +154,19 @@ impl Walk {
             expanded.insert(key, class);
             let steps = match graph.entry(id.clone()) {
                 Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => v.insert(self.expand(work, &id)?),
+                Entry::Vacant(v) => v.insert(match need {
+                    Need::Callers => self.incoming(work, &id)?,
+                    Need::Callees => self.outgoing(work, &id)?,
+                    _ => unreachable!(),
+                }),
             };
             for step in steps.iter() {
                 let path = (certainty.max(step.certainty), class.max(step.class));
-                let hit = self.hits.get_mut(&step.caller).unwrap();
+                let hit = self.hits.get_mut(&step.next).unwrap();
                 hit.depth = hit.depth.min(distance + 1);
                 (hit.certainty, hit.class) = path.min((hit.certainty, hit.class));
                 if distance + 1 < depth {
-                    queue.push_back((step.caller.clone(), distance + 1, path));
+                    queue.push_back((step.next.clone(), distance + 1, path));
                 }
             }
         }
@@ -161,16 +187,32 @@ fn definition(work: &Work<'_>, id: &Target) -> Result<StoredDefinition, Stop> {
 }
 
 impl Work<'_> {
-    pub(super) fn callers(&mut self, name: &str, depth: u64) -> Result<(Answer, Vec<Gap>), Stop> {
+    pub(super) fn calls(
+        &mut self,
+        need: Need,
+        name: &str,
+        depth: u64,
+    ) -> Result<(Answer, Vec<Gap>), Stop> {
         let mut found = self.subjects(name)?;
         let mut walk = Walk {
             left: self.most_results(),
             ..Default::default()
         };
+        if need == Need::Callees {
+            walk.add_gaps(self.file_gaps(
+                need,
+                &BTreeSet::from([name.to_owned()]),
+                BTreeSet::new(),
+            )?);
+        }
         let start = match &found[..] {
             [subject] => Some(identity(subject)),
             _ => {
-                walk.add_gaps(self.coverage(name, &found, Need::References)?);
+                if need == Need::Callers {
+                    walk.add_gaps(self.coverage(name, &found, Need::References)?);
+                } else if found.len() > 1 {
+                    walk.add_gaps([Gap::SeveralSymbols]);
+                }
                 None
             }
         };
@@ -180,46 +222,59 @@ impl Work<'_> {
         }
         walk.left -= found.len();
         if let Some(start) = start {
-            walk.traverse(self, start, depth)?;
+            walk.traverse(self, start, depth, need)?;
         }
         let subjects = found
             .into_iter()
             .map(symbol)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut callers: Vec<_> = walk.hits.into_values().collect();
-        callers.sort_by(|a, b| {
+        let mut hits: Vec<_> = walk.hits.into_values().collect();
+        hits.sort_by(|a, b| {
             (a.depth, &a.symbol.citation.path, a.symbol.name_at).cmp(&(
                 b.depth,
                 &b.symbol.citation.path,
                 b.symbol.name_at,
             ))
         });
-        for hit in &mut callers {
-            hit.sites
-                .sort_by(|a, b| (a.site.at, &a.site.to).cmp(&(b.site.at, &b.site.to)));
+        for hit in &mut hits {
+            hit.sites.sort_by(|a, b| {
+                (&a.site.citation.path, a.site.at, &a.site.to).cmp(&(
+                    &b.site.citation.path,
+                    b.site.at,
+                    &b.site.to,
+                ))
+            });
         }
         walk.values
             .sort_by(|a, b| (&a.citation.path, a.at, &a.to).cmp(&(&b.citation.path, b.at, &b.to)));
         let mut gaps = walk.gaps;
+        walk.open
+            .sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
+        gaps.extend(unresolved(walk.open, vec![], None));
         if walk.truncated || walk.values.len() > walk.left {
             gaps.push(limit("results"));
             walk.values.truncate(walk.left);
         }
         let values = walk.values;
-        let symbols = subjects.iter().chain(callers.iter().map(|c| &c.symbol));
-        let calls = callers.iter().flat_map(|c| &c.sites).map(|s| &s.site);
+        let symbols = subjects.iter().chain(hits.iter().map(|c| &c.symbol));
+        let calls = hits.iter().flat_map(|c| &c.sites).map(|s| &s.site);
         self.check_citations(
             symbols,
             calls.chain(&values).map(|s| &s.citation),
             &mut gaps,
         )?;
-        Ok((
-            Answer::Callers {
+        let answer = match need {
+            Need::Callers => Answer::Callers {
                 subjects,
-                callers,
+                callers: hits,
                 values,
             },
-            gaps,
-        ))
+            Need::Callees => Answer::Callees {
+                subjects,
+                callees: hits,
+            },
+            _ => unreachable!(),
+        };
+        Ok((answer, gaps))
     }
 }

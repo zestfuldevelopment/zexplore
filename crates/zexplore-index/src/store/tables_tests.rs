@@ -1086,5 +1086,32 @@ fn exp_acc_003_incoming_calls_distinguish_declared_and_candidate_targets() {
         assert_eq!(calls[1].site.path, "src/old.py");
         assert_eq!(calls[1].site.from, None);
         assert!(view.incoming_calls(current, |_| false).unwrap().is_empty());
+
+        let outgoing = |path, name| {
+            let owner = view.definition(path, name).unwrap().unwrap();
+            view.outgoing_calls(&owner).unwrap()
+        };
+        let run = outgoing("src/main.py", "run");
+        let dispatch: Vec<_> = run
+            .iter()
+            .filter(|(c, _)| c.site.name.at.line == 5)
+            .collect();
+        assert_eq!(dispatch.len(), 2);
+        assert_eq!(dispatch[0].1, Some(target("src/config.py", "parse_config")));
+        assert!(dispatch[0].0.declared);
+        assert_eq!(
+            dispatch[1],
+            &(
+                calls[0].clone(),
+                Some(target("src/legacy.py", "parse_config"))
+            )
+        );
+        let module = outgoing("src/old.py", "");
+        assert_eq!(module[0].0, calls[1]);
+        let plugin = outgoing("src/plugin.py", "load");
+        assert!(plugin.iter().any(|(c, t)| c.open && t.is_none()));
+        assert!(plugin.iter().any(|(c, t)| c.open
+            && !c.declared
+            && t.as_ref().is_some_and(|t| t.path == "src/config.py")));
     });
 }

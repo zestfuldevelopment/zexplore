@@ -222,6 +222,11 @@ pub enum Query {
         path: Option<String>,
         depth: std::num::NonZeroU64,
     },
+    Callees {
+        name: String,
+        path: Option<String>,
+        depth: std::num::NonZeroU64,
+    },
     Search {
         text: String,
     },

@@ -99,6 +99,7 @@ enum Need {
     Definitions,
     References,
     Callers,
+    Callees,
     /// Every text file, whatever its format.
     Text,
 }
@@ -109,6 +110,7 @@ impl Need {
             Query::Definitions { .. } => Need::Definitions,
             Query::References { .. } => Need::References,
             Query::Callers { .. } => Need::Callers,
+            Query::Callees { .. } => Need::Callees,
             Query::Search { .. } => Need::Text,
         }
     }
@@ -150,7 +152,8 @@ impl Engine {
         let path = match &accepted.query {
             Query::Definitions { path, .. }
             | Query::References { path, .. }
-            | Query::Callers { path, .. } => path.as_ref(),
+            | Query::Callers { path, .. }
+            | Query::Callees { path, .. } => path.as_ref(),
             Query::Search { .. } => None,
         };
         let bad_scope = |_| {
@@ -215,7 +218,7 @@ impl Engine {
         // The target of a use can depend on any file in the grant, such as one that passes the
         // name on. A definition comes from its own file.
         let mut elsewhere = Elsewhere::default();
-        if matches!(need, Need::References | Need::Callers) && narrowed.is_some() {
+        if matches!(need, Need::References | Need::Callers | Need::Callees) && narrowed.is_some() {
             let Some((indexed, listing)) = compare(grant, None)? else {
                 return stopped();
             };
@@ -292,7 +295,9 @@ impl Engine {
                 Query::Definitions { name, .. } | Query::References { name, .. } => {
                     work.answer(name, need)
                 }
-                Query::Callers { name, depth, .. } => work.callers(name, depth.get()),
+                Query::Callers { name, depth, .. } | Query::Callees { name, depth, .. } => {
+                    work.calls(need, name, depth.get())
+                }
                 Query::Search { text } => work.search(text),
             };
             match answered {
@@ -345,6 +350,10 @@ fn empty(need: Need) -> Answer {
             subjects: vec![],
             callers: vec![],
             values: vec![],
+        },
+        Need::Callees => Answer::Callees {
+            subjects: vec![],
+            callees: vec![],
         },
         Need::Text => Answer::Search { matches: vec![] },
     }

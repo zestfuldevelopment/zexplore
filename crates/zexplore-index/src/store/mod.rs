@@ -18,6 +18,7 @@ pub use tables::{
     ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
     StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
 };
+use zexplore_syntax::edges::Target;
 use zexplore_syntax::facts::{FileFacts, Position};
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
@@ -186,6 +187,16 @@ impl View<'_> {
         in_file: impl Fn(&str) -> bool,
     ) -> Result<Vec<StoredCall>, OpenError> {
         tables::incoming_calls(&self.tx, target, in_file)
+    }
+
+    /// Calls owned by this definition. A row without a target retains an
+    /// unresolved site even when there are no candidates. The caller must
+    /// restrict the targets to the current files in the request.
+    pub fn outgoing_calls(
+        &self,
+        source: &StoredDefinition,
+    ) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
+        tables::outgoing_calls(&self.tx, source)
     }
 
     /// Type-only positions in one file's indexed facts. Ask once per file

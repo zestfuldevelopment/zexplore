@@ -974,7 +974,7 @@ pub struct StoredSite {
     pub reason: Option<Reason>,
 }
 
-/// One incoming call, in source order. A candidate is possible even when
+/// One call, in source order. A candidate is possible even when
 /// the site has a syntactic link to the method it declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredCall {
@@ -1457,15 +1457,63 @@ pub(super) fn incoming_calls(
         if !in_file(r.get_ref(0)?.as_str().map_err(damaged)?) {
             continue;
         }
-        let at = Position {
-            line: r.get(3)?,
-            column: r.get(4)?,
+        calls.push(read_call(r)?);
+    }
+    Ok(calls)
+}
+
+fn read_call(r: &Row) -> Result<StoredCall, OpenError> {
+    let at = Position {
+        line: r.get(3)?,
+        column: r.get(4)?,
+    };
+    Ok(StoredCall {
+        site: read_site(r, at)?,
+        declared: r.get(8)?,
+        open: r.get::<_, u8>(9)? != CLOSED,
+    })
+}
+
+pub(super) fn outgoing_calls(
+    db: &Connection,
+    source: &StoredDefinition,
+) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
+    // File-level calls have a NULL owner. Named modules, like functions,
+    // have a definition key. Never infer ownership from overlapping spans.
+    let owner = if source.qualified_name.is_empty() {
+        "file = (SELECT file FROM definition WHERE id = ?1) AND from_definition IS NULL"
+    } else {
+        "from_definition = ?1"
+    };
+    // Keep the unresolved row even if all candidates fall outside the
+    // request. Order by symbol identity, independent of insertion order.
+    let mut find = db.prepare_cached(&format!(
+        "WITH calls AS (SELECT * FROM edge WHERE {owner} AND kind = ?2 AND outcome != ?3)
+         SELECT {SITE}, e.declared, e.open, dest.path, d.qualified_name
+         FROM (
+             SELECT calls.*, target AS callee, target IS NOT NULL AS declared FROM calls
+             UNION ALL
+             SELECT a.*, c.target, 0 FROM calls a JOIN candidate c USING(file,line,column,kind,n)
+             WHERE a.target IS NOT c.target
+         ) e JOIN file f ON f.id = e.file
+         LEFT JOIN definition d ON d.id = e.callee LEFT JOIN file dest ON dest.id = d.file
+         ORDER BY e.line, e.column, e.n, e.declared DESC, dest.path, d.qualified_name"
+    ))?;
+    let mut rows = find.query(params![
+        source.key.0,
+        number(&KINDS, EdgeKind::Calls),
+        EXTERNAL
+    ])?;
+    let mut calls = Vec::new();
+    while let Some(r) = rows.next()? {
+        let target = match r.get(10)? {
+            Some(path) => Some(Target {
+                path,
+                qualified_name: r.get(11)?,
+            }),
+            None => None,
         };
-        calls.push(StoredCall {
-            site: read_site(r, at)?,
-            declared: r.get(8)?,
-            open: r.get::<_, u8>(9)? != CLOSED,
-        });
+        calls.push((read_call(r)?, target));
     }
     Ok(calls)
 }

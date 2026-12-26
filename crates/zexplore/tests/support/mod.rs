@@ -255,9 +255,11 @@ pub fn citations(result: &QueryResult) -> Vec<&Citation> {
             all.extend(sites.iter().map(|s| &s.citation));
         }
         Answer::Callers {
+            subjects, callers, ..
+        }
+        | Answer::Callees {
             subjects,
-            callers,
-            values,
+            callees: callers,
         } => {
             for symbol in subjects.iter().chain(callers.iter().map(|c| &c.symbol)) {
                 all.push(&symbol.citation);
@@ -269,7 +271,9 @@ pub fn citations(result: &QueryResult) -> Vec<&Citation> {
                     .flat_map(|c| &c.sites)
                     .map(|s| &s.site.citation),
             );
-            all.extend(values.iter().map(|v| &v.citation));
+            if let Some(Answer::Callers { values, .. }) = &result.answer {
+                all.extend(values.iter().map(|v| &v.citation));
+            }
         }
         Answer::Search { matches } => all.extend(matches.iter().map(|m| &m.citation)),
     }
