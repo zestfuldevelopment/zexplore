@@ -1,0 +1,7 @@
+# ZEXP-182 / EXP-ACC-002 / EXP-COV-002. With ZEXP_FIXTURE_KEY=load,
+# InstanceCase.go and StaticCase.go run the computed methods. The parser
+# keeps the written load methods as inferred targets and leaves the calls open.
+# InstanceCase's static loads is on the other side of the computed member.
+a.ts:6 load calls Inferred ~> a.ts#InstanceCase.load
+a.ts:9 loads calls Syntactic -> a.ts#InstanceCase.loads
+a.ts:18 load calls Inferred ~> a.ts#Base.load

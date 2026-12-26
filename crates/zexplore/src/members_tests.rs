@@ -2782,3 +2782,144 @@ fn exp_cov_002_nothing_between_hides_a_picked_call() {
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// ZEXP-182. A written `load` is a possible target of `this.load()`. An
+/// unknown key may replace it and must keep the reference answer open.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_this_calls_through_computed_members() {
+    let mut wrong = Vec::new();
+    let prelude = "const key = process.env.ZEXP_FIXTURE_KEY;\n\
+                   const fixed = 'other';\n\
+                   const matching = 'load';\n\
+                   enum Keys { Other = 'other', Match = 'load' }\n";
+    for (prefix, opposite) in [("", "static "), ("static ", "")] {
+        let load = format!("{prefix}load() {{}} {prefix}loads() {{}}");
+        let go = format!("{prefix}go() {{ this.load(); }}");
+        let mut ask = |label: &str, classes: String, open: bool| {
+            let source = format!("{prelude}{classes}\n");
+            let project = resolved("computed-this-call", &[("a.ts", &source)]);
+            let result = project.ask(in_file("load", "a.ts"));
+            let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+                panic!("expected references: {prefix}{label}");
+            };
+            let calls: Vec<_> = sites
+                .iter()
+                .filter(|s| s.kind == EdgeKind::Calls)
+                .map(|s| s.evidence.class)
+                .collect();
+            let (status, class) = if open {
+                (Status::Partial, EvidenceClass::Inferred)
+            } else {
+                (Status::Complete, EvidenceClass::Syntactic)
+            };
+            let reasons = codes(&result);
+            if result.status != status
+                || calls != [class]
+                || open && !reasons.iter().any(|code| code == "unresolved_sites")
+            {
+                wrong.push(format!(
+                    "{prefix}{label}: {:?} {calls:?} {reasons:?}",
+                    result.status
+                ));
+            }
+        };
+        for member in [
+            "[key]() {}",
+            "[key] = () => {};",
+            "get [key]() { return () => {}; }",
+        ] {
+            let computed = format!("{prefix}{member}");
+            for (label, classes) in [
+                ("after", format!("class A {{ {load} {computed} {go} }}")),
+                ("before", format!("class A {{ {computed} {load} {go} }}")),
+                (
+                    "computed in the caller's subclass",
+                    format!("class A {{ {load} }} class B extends A {{ {computed} {go} }}"),
+                ),
+                (
+                    "computed in the inherited owner",
+                    format!("class A {{ {load} {computed} }} class B extends A {{ {go} }}"),
+                ),
+                (
+                    "base caller with a computed member below",
+                    format!("class A {{ {load} {go} }} class B extends A {{ {computed} }}"),
+                ),
+            ] {
+                ask(&format!("{member} {label}"), classes, true);
+            }
+        }
+        for (label, body) in [
+            ("arrow", "const run = () => this.load(); run();"),
+            ("callback", "[0].map(() => this.load());"),
+        ] {
+            ask(
+                label,
+                format!("class A {{ {load} {prefix}[key]() {{}} {prefix}go() {{ {body} }} }}"),
+                true,
+            );
+        }
+        for key in ["'other'", "Symbol.iterator", "fixed", "Keys.Other"] {
+            ask(
+                key,
+                format!("class A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                false,
+            );
+        }
+        for key in ["matching", "Keys.Match"] {
+            ask(
+                key,
+                format!("class A {{ {load} {prefix}[{key}]() {{}} {go} }}"),
+                true,
+            );
+        }
+        if prefix.is_empty() {
+            ask(
+                "base field shadows a nearer method",
+                format!("class A {{ [key] = () => {{}}; }} class B extends A {{ {load} {go} }}"),
+                true,
+            );
+        }
+        ask(
+            "opposite side",
+            format!("class A {{ {load} {opposite}[key]() {{}} {go} }}"),
+            false,
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A written field or getter can supply a function. A matching computed
+/// member can replace what is read, and the call of that value stays open.
+#[test]
+fn exp_acc_002_exp_cov_002_zexp_182_this_reads_before_calling_a_value() {
+    let mut wrong = Vec::new();
+    for prefix in ["", "static "] {
+        for (written, computed) in [
+            ("load = () => {};", "[key] = () => {};"),
+            ("get load() { return () => {}; }", "[key]() {}"),
+        ] {
+            let source = format!(
+                "const key = process.env.ZEXP_FIXTURE_KEY;\n\
+                 class A {{ {prefix}{written} {prefix}loads() {{}}\n\
+                 {prefix}{computed} {prefix}go() {{ this.load(); }} }}\n"
+            );
+            let project = resolved("computed-this-value", &[("a.ts", &source)]);
+            let result = project.ask(in_file("load", "a.ts"));
+            let Answer::References { sites, .. } = result.answer.as_ref().unwrap() else {
+                panic!("expected references: {prefix}{written}");
+            };
+            let refs: Vec<_> = sites.iter().map(|s| (s.kind, s.evidence.class)).collect();
+            let reasons = codes(&result);
+            if result.status != Status::Partial
+                || refs != [(EdgeKind::References, EvidenceClass::Inferred)]
+                || !reasons.iter().any(|code| code == "unresolved_sites")
+            {
+                wrong.push(format!(
+                    "{prefix}{written}: {:?} {refs:?} {reasons:?}",
+                    result.status
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
