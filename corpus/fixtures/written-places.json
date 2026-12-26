@@ -127,6 +127,7 @@
     "braced-unicode": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo 'pa\\u{72}se'"]},
     "dollar-quoted": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa$'r'se"]},
     "dollar-empty-quotes": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo pa$''rse"]},
+    "dollar-end-quote": {"path": "src/launch.sh", "lines": ["#!/bin/sh", "echo \"pa\"\"rse$\"x"]},
     "escaped": {"path": "src/launch.sh", "lines": [
       "#!/bin/sh",
       "name=$(printf 'pa\\162se')",
@@ -276,6 +277,8 @@
     {"id": "shell-dollar-quoted", "add": ["dollar-quoted"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
      "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
     {"id": "shell-dollar-empty-quotes", "add": ["dollar-empty-quotes"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
+     "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
+    {"id": "shell-dollar-end-quote", "add": ["dollar-end-quote"], "unsearched": 1, "undecoded": 0, "not_covered": 0, "same_digest_as": "shell",
      "status": "partial", "reason": "unsupported_files", "accounted_for": false, "lower_bound": true},
     {"id": "shell-escape", "add": ["escaped"], "undecoded": 1, "not_covered": 0, "same_digest_as": "shell",
      "accounted_for": false, "lower_bound": true},

@@ -4,7 +4,7 @@
   "requirement": "EXP-ACC-005",
   "milestone": "ZE-M2",
   "declared": "2026-12-26",
-  "changes": "Version 12 adds three EXP-COV-004 questions per operation for braced backslash escapes and dollar-quoted fragments in unsupported text. Earlier labels and thresholds are unchanged.",
+  "changes": "Version 12 adds four EXP-COV-004 questions per operation for braced backslash escapes and dollar signs before quotes in unsupported text. Earlier labels and thresholds are unchanged.",
   "basis": "Require every syntax fact. The syntax-only baseline has no type checker or macro expansion. The language notes under callers explain the remaining call sites. No score from an engine was used to set these floors.",
   "limits_of_use": "A check against known errors on small fixtures that the spike was tuned on. It does not estimate accuracy on other code.",
   "rules": [
@@ -30,16 +30,16 @@
     "false_completeness": 0
   },
   "written_places": {
-    "labels_sha256": "7c1332f1a76baeb687bed06abb517abb123a961c88b20223db7252687a7ae355",
+    "labels_sha256": "54ddee3779f9ff4c18ca7b6e4cbd7f171879aee905f80de01d2f14c351757e56",
     "references": {
-      "questions": 69,
+      "questions": 70,
       "true": 36,
-      "false": 33
+      "false": 34
     },
     "callers": {
-      "questions": 70,
+      "questions": 71,
       "true": 37,
-      "false": 33
+      "false": 34
     },
     "at_most": {
       "wrong": 0,
