@@ -68,7 +68,7 @@ When no work started, zexplore read no file of the repository except its own set
 
 ### Why an answer is partial
 
-A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones and the total number in scope. The exception is `stale_files`: its list can be incomplete because the number is not known, and its flag says so. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
+A partial answer lists every reason that applies. A reason with a list of files or sites gives the first ones in scope and the total number. Some reasons also count places elsewhere in the grant, as specified below. The exception is `stale_files`: its list can be incomplete because the number is not known, and its flag says so. The [completeness rules](design/graph-semantics.md#completeness) say when an answer may be complete. As with reason codes, new ones can be added.
 
 | Code | Meaning |
 | --- | --- |
@@ -81,6 +81,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `parse_errors` | Files that were not parsed without errors |
 | `unresolved_sites` | Sites that may reach the subject or define the name. That includes a `dispatch` site with an incomplete candidate list, evaluated code and an import by a computed name. For a question about uses, also a place that writes the name and is not [accounted for](design/graph-semantics.md#written-places), such as a form of code that zexplore does not know, or a string that is only the name. If a question is limited to a folder and a file outside it may give the symbol another name, the definition is listed and not that file. |
 | `unexpanded_macros` | Files whose macros were not expanded. A macro can define a name or use the symbol without the index knowing it. Every Rust file in scope counts, see below. |
+| `outside_scope` | A caller outside the requested scope would need another step to find its own callers. `total` counts distinct crossing call sites within the grant. `sites` lists only the first ones in scope, so it is empty for callers. |
 | `computed_load` | A module of the subject's language is loaded by a computed name, such as `import_module(x)`, and is not only read by written names. It may be any module, so it may pass on one that holds the subject. A load outside the requested scope counts too: the reason lists those in scope and counts all of them. The sites that it makes count are under `unresolved_sites`. |
 | `computed_member` | The subject is a member of a class or an object, and a member is read or written by a computed name, such as `getattr(obj, key)` or `obj[key]`, so it may be the subject. Outside the requested scope only a read whose value is kept counts: the reason lists the places in scope and counts all of them. It is also given for a function that is used as a value, if a file in the requested scope takes a value out of an object by a computed name and keeps it, as in `sorted(xs, key=o[key])`. |
 | `name_in_data_file` | A [data file](design/graph-semantics.md#data-files), such as `pyproject.toml`, contains the subject's name and may use it. The reason names the file. |
@@ -94,6 +95,7 @@ A partial answer lists every reason that applies. A reason with a list of files 
 | `subject_not_found` | The question, often a misspelled name | Look for the name with `definitions` or `search` |
 | `unresolved_sites` | The code | Read the places that it lists |
 | `unexpanded_macros` | The code. Every answer about Rust symbols has it. | `search` finds a name that is written in a macro |
+| `outside_scope` | The requested scope | Ask again with a wider scope or omit the scope |
 | `computed_load` | The code | Read the places that it lists |
 | `computed_member` | The code | Read the places that it lists |
 | `name_in_data_file` | The code | Read the files that it names |

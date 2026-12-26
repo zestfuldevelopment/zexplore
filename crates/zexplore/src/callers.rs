@@ -27,6 +27,8 @@ struct Walk {
     values: Vec<Reference<Target>>,
     open: Vec<StoredSite>,
     gaps: Vec<Gap>,
+    /// Count each call once even when several candidates cross the boundary.
+    outside: BTreeSet<(String, Position)>,
     left: usize,
     truncated: bool,
 }
@@ -86,20 +88,36 @@ impl Walk {
         }))
     }
 
-    fn incoming(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
+    /// Read and cite each incoming edge once, even if a better path later
+    /// needs to follow it again.
+    fn incoming(
+        &mut self,
+        work: &mut Work<'_>,
+        id: &Target,
+        follow: bool,
+    ) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
         self.add_gaps(work.coverage(
             &subject.name.text,
             std::slice::from_ref(&subject),
             Need::References,
         )?);
-        let current = |path: &str| work.is_current(path);
+        // At the last step we only promise the callers in scope. Earlier,
+        // an omitted caller could lead back into scope. Elsewhere contains
+        // only unchanged files in the grant outside the requested scope.
+        let current = |path: &str| {
+            work.is_current(path) || (follow && work.elsewhere.indexed.contains_key(path))
+        };
         let calls = work.view.incoming_calls(subject.key, current)?;
         let mut steps = vec![];
         let mut open = vec![];
         for call in calls {
             if work.is_late() {
                 break;
+            }
+            if !work.scope.contains(&call.site.path) {
+                self.outside.insert((call.site.path, call.site.name.at));
+                continue;
             }
             let caller = Target {
                 path: call.site.path.clone(),
@@ -155,7 +173,7 @@ impl Walk {
             let steps = match graph.entry(id.clone()) {
                 Entry::Occupied(o) => o.into_mut(),
                 Entry::Vacant(v) => v.insert(match need {
-                    Need::Callers => self.incoming(work, &id)?,
+                    Need::Callers => self.incoming(work, &id, distance + 1 < depth)?,
                     Need::Callees => self.outgoing(work, &id)?,
                     _ => unreachable!(),
                 }),
@@ -251,6 +269,10 @@ impl Work<'_> {
         walk.open
             .sort_by(|a, b| (&a.path, a.name.at).cmp(&(&b.path, b.name.at)));
         gaps.extend(unresolved(walk.open, vec![], None));
+        if !walk.outside.is_empty() {
+            let (sites, total) = self.shown(walk.outside.into_iter().collect());
+            gaps.push(Gap::OutsideScope { sites, total });
+        }
         if walk.truncated || walk.values.len() > walk.left {
             gaps.push(limit("results"));
             walk.values.truncate(walk.left);

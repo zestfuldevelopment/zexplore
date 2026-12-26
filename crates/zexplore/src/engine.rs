@@ -608,6 +608,7 @@ impl Work<'_> {
         }
         for gap in gaps.iter() {
             if let Gap::UnresolvedSites { sites, .. }
+            | Gap::OutsideScope { sites, .. }
             | Gap::ComputedLoad { sites, .. }
             | Gap::ComputedMember { sites, .. } = gap
             {

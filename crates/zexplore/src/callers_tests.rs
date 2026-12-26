@@ -572,16 +572,24 @@ fn exp_cov_002_expanded_names_and_only_current_files_in_scope_count() {
     assert_eq!(hits(&two).len(), 2);
     assert_eq!(codes(&two), ["name_in_data_file"]);
     let subset = with(references("parse"), "scope", json!(["a.py"]));
+    // launch is exactly at the limit at depth two. Only depth three
+    // would expand it and therefore needs the outside_scope reason.
     let only = ask(&p, subset.clone(), 2);
     assert_eq!(only.status, Status::Complete);
     assert_eq!(hits(&only).len(), 1);
+    let deeper = ask(&p, subset.clone(), 3);
+    assert_eq!(hits(&deeper), hits(&only));
+    assert_eq!(codes(&deeper), ["outside_scope"]);
+    assert_eq!(outside_scope(&deeper), (&[][..], 1));
     p.write("b.py", "from a import run\n");
     let changed = ask(&p, references("parse"), 2);
     assert_eq!(changed.status, Status::Partial);
     assert_eq!(hits(&changed).len(), 1);
-    let omitted = ask(&p, subset, 2);
-    assert_eq!(codes(&omitted), ["stale_files"]);
-    assert!(!serde_json::to_string(&omitted).unwrap().contains("b.py"));
+    for depth in [2, 3] {
+        let omitted = ask(&p, subset.clone(), depth);
+        assert_eq!(codes(&omitted), ["stale_files"]);
+        assert!(!serde_json::to_string(&omitted).unwrap().contains("b.py"));
+    }
 }
 
 #[test]
@@ -684,5 +692,67 @@ def make(): return Shape.create()
             });
             assert!(unknown, "{decorator} {read} {:?}", gaps(&two));
         }
+    }
+}
+
+/// EXP-ACC-003, EXP-COV-002, EXP-ISO-001. The second caller is back in
+/// scope, but finding it would require expanding a caller outside it.
+#[test]
+fn exp_cov_002_callers_cannot_skip_an_intermediate_caller_outside_scope() {
+    let p = resolved(
+        "callers-scope",
+        &[
+            ("a.py", "def parse(): pass\nfrom b import g\ndef h(): g()\n"),
+            ("b.py", "from a import parse\ndef g(): parse()\n"),
+        ],
+    );
+    let all = ask(&p, references("parse"), 2);
+    assert_eq!(
+        hits(&all)
+            .iter()
+            .map(|hit| (id(&hit.symbol), hit.depth))
+            .collect::<Vec<_>>(),
+        [("b.py#g".to_owned(), 1), ("a.py#h".to_owned(), 2)]
+    );
+    let request = with(references("parse"), "scope", json!(["a.py"]));
+    let one = ask(&p, request.clone(), 1);
+    assert!(hits(&one).is_empty());
+    assert_eq!(one.status, Status::Complete, "{:?}", gaps(&one));
+    let two = ask(&p, request, 2);
+    assert!(hits(&two).is_empty());
+    assert_eq!(two.status, Status::Partial, "{:?}", gaps(&two));
+    assert_eq!(codes(&two), ["outside_scope"]);
+    assert_eq!(outside_scope(&two), (&[][..], 1));
+    check_empty(&two);
+    assert!(!serde_json::to_string(&two).unwrap().contains("b.py"));
+}
+
+fn outside_scope(result: &QueryResult) -> (&[TextMatch], u64) {
+    gaps(result)
+        .iter()
+        .find_map(|gap| match gap {
+            Gap::OutsideScope { sites, total } => Some((sites.as_slice(), *total)),
+            _ => None,
+        })
+        .expect("outside_scope")
+}
+
+#[test]
+fn exp_iso_001_a_caller_beyond_the_grant_does_not_count() {
+    let files = [
+        ("a.py", "def parse(): pass\n"),
+        ("b.py", "from a import parse\ndef withheld(): parse()\n"),
+    ];
+    for count in [1, 2] {
+        let p = records::resolved_in_grant(
+            "caller-grant",
+            &files[..count],
+            Scope::paths(&["a.py"]).unwrap(),
+        );
+        let request = with(references("parse"), "scope", json!(["a.py"]));
+        let result = ask(&p, request, 2);
+        assert_eq!(result.status, Status::Complete, "{:?}", gaps(&result));
+        assert!(hits(&result).is_empty());
+        assert!(gaps(&result).is_empty());
     }
 }
