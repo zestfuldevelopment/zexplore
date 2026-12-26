@@ -36,6 +36,8 @@ pub struct Allowed {
     pub files: Option<usize>,
     /// When finding out which files changed has to be done.
     pub check_until: Option<Instant>,
+    /// A Git worktree query needs a readable Git index before publishing an update.
+    pub require_git_facts: bool,
 }
 
 /// What an update did.
@@ -54,6 +56,7 @@ pub struct Updated {
 pub enum UpdateError {
     Index(OpenError),
     List(ListError),
+    GitFacts,
     /// More files changed than the caller allows. These are all of them, and nothing was published.
     TooMany(BTreeMap<String, Change>),
     /// Files or the index kept changing.
@@ -261,6 +264,9 @@ impl Updater {
         let until = allowed.check_until;
         let listing = self.worktree.check_until(None, &mut known, until);
         let listing = listing.map_err(UpdateError::List)?;
+        if allowed.require_git_facts && listing.git_error.is_some() {
+            return Err(UpdateError::GitFacts);
+        }
         checked();
 
         let mut changed = changes(&old, &listing.entries);

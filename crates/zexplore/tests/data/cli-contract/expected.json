@@ -152,7 +152,25 @@
           "evidence_class": "syntactic"
         }
       ],
-      "sites": [],
+      "sites": [
+        {
+          "kind": "calls",
+          "from": "run",
+          "to": 0,
+          "at": {
+            "line": 8,
+            "column": 12
+          },
+          "citation": {
+            "path": "a.py",
+            "lines": {
+              "first": 8,
+              "last": 8
+            }
+          },
+          "evidence_class": "syntactic"
+        }
+      ],
       "completeness": {
         "complete": false,
         "reason_codes": [

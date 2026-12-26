@@ -5,5 +5,6 @@ pub mod engine;
 mod records;
 pub mod request;
 pub mod result;
+pub mod supervise;
 mod text;
 mod unread;
