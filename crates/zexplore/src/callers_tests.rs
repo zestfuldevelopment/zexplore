@@ -630,3 +630,59 @@ fn exp_cov_002_implements_is_a_type_and_extends_reads_a_class_value() {
         check_empty(&result);
     }
 }
+
+/// EXP-ACC-003, EXP-COV-002/003, ZEXP-181. Only the second expansion
+/// examines Shape.create. A project decorator can keep that method, as
+/// can a named getattr read even when the wrapper itself is the builtin.
+#[test]
+fn exp_cov_003_method_wrapper_proof_is_local_to_the_expanded_caller() {
+    for (decorator, read, expected) in [
+        ("staticmethod", "", Status::Complete),
+        ("classmethod", "", Status::Complete),
+        ("keep", "", Status::Partial),
+        (
+            "staticmethod",
+            "saved = getattr(Shape, 'create')",
+            Status::Partial,
+        ),
+    ] {
+        let code = format!(
+            "def unknown(f): return f()
+def keep(f): return f
+def parse(): return 1
+class Shape:
+    @{decorator}
+    def create(*args): return parse()
+    def creates(self): pass
+def make(): return Shape.create()
+{read}
+"
+        );
+        let p = resolved("method-wrapper", &[("shapes.py", &code)]);
+        let direct = ask(&p, references("parse"), 1);
+        assert_eq!(
+            direct.status,
+            Status::Complete,
+            "{decorator} {read} {:?}",
+            gaps(&direct)
+        );
+        assert_eq!(hits(&direct).len(), 1);
+        assert_eq!(id(&hits(&direct)[0].symbol), "shapes.py#Shape.create");
+        let two = ask(&p, references("parse"), 2);
+        assert_eq!(
+            hits(&two)
+                .iter()
+                .map(|c| (c.symbol.qualified_name.as_str(), c.depth))
+                .collect::<Vec<_>>(),
+            [("Shape.create", 1), ("make", 2)]
+        );
+        assert_eq!(two.status, expected, "{decorator} {read} {:?}", gaps(&two));
+        if expected == Status::Partial {
+            let unknown = gaps(&two).iter().any(|gap| {
+                matches!(gap, Gap::UnresolvedSites { sites, .. }
+                    if sites.iter().any(|s| s.at.line == 1))
+            });
+            assert!(unknown, "{decorator} {read} {:?}", gaps(&two));
+        }
+    }
+}
