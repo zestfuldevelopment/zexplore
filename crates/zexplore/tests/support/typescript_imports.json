@@ -149,5 +149,71 @@
     "spec": "pkg", "manifest": {"name": "pkg", "exports": "./dist/gone.js"},
     "config": {"compilerOptions": {"baseUrl": "./app"}},
     "tsc": "app/pkg.ts"
+  },
+  {
+    "case": "extension before suffix", "plain": true,
+    "config": {"compilerOptions": {"moduleSuffixes": [".web", ""]}},
+    "tsc": "m.ts", "node": "m.ts", "beside": "m.web.tsx"
+  },
+  {
+    "case": "index extension before suffix", "plain": true,
+    "config": {"compilerOptions": {"moduleSuffixes": [".web", ""]}},
+    "tsc": "m/index.ts", "node": "m/index.ts", "beside": "m/index.web.tsx"
+  },
+  {
+    "case": "versioned subpath", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned folder", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub/index.ts", "esbuild": "pkg/sub/index.ts"
+  },
+  {
+    "case": "versioned pattern", "spec": "pkg/dir/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"*": ["v5/*"]}}},
+    "tsc": "pkg/v5/dir/sub.ts", "node": "pkg/dir/sub.ts", "esbuild": "pkg/dir/sub.ts"
+  },
+  {
+    "case": "versioned root index", "spec": "pkg",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {"index": ["v5/index.ts"]}}},
+    "tsc": "pkg/v5/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts"
+  },
+  {
+    "case": "versioned root dot", "spec": "pkg",
+    "manifest": {"name": "pkg", "typesVersions": {">=5": {".": ["v5/index.ts"]}}},
+    "tsc": "pkg/index.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts", "beside": "pkg/v5/index.ts"
+  },
+  {
+    "case": "versioned root with types", "spec": "pkg",
+    "manifest": {"name": "pkg", "types": "types.ts", "typesVersions": {"*": {"*": ["v5/*"]}}},
+    "tsc": "pkg/v5/types.ts", "node": "pkg/index.ts", "esbuild": "pkg/index.ts", "beside": "pkg/types.ts"
+  },
+  {
+    "case": "versioned same file", "plain": true, "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["sub.ts"]}}},
+    "tsc": "pkg/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned source fallback", "spec": "pkg/sub",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "esbuild": "pkg/src/sub.ts"
+  },
+  {
+    "case": "versioned self reference", "plain": true, "spec": "pkg/sub", "importer": "pkg/use.ts",
+    "manifest": {"name": "pkg", "exports": {"./sub": "./src/sub.ts"}, "typesVersions": {"*": {"sub": ["src/sub.ts"]}}},
+    "tsc": "pkg/src/sub.ts", "node": "pkg/src/sub.ts", "esbuild": "pkg/src/sub.ts", "beside": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned workspace self", "spec": "pkg/sub", "importer": "pkg/src/use.ts",
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
+  },
+  {
+    "case": "versioned and mapped", "spec": "pkg/sub",
+    "config": {"compilerOptions": {"paths": {"pkg/*": ["./pkg/v5/*"]}}},
+    "manifest": {"name": "pkg", "typesVersions": {"*": {"sub": ["v5/sub.ts"]}}},
+    "tsc": "pkg/v5/sub.ts", "node": "pkg/sub.ts", "esbuild": "pkg/sub.ts"
   }
 ]

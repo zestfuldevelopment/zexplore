@@ -7,7 +7,9 @@
 //! TypeScript 5.9.3: tsc --traceResolution --noCheck, bundler resolution, ESNext.
 //! Node 26.14.0: require from the emitted CommonJS tree, also --conditions=browser
 //! or --conditions=react-native for exports. For platform fields use esbuild
-//! 0.28.2 with mainFields [platform, "main"]. Link the dependency into node_modules only for
+//! 0.28.2 with mainFields [platform, "main"]. For versioned imports, bundle
+//! the TS sources with esbuild's node platform and no tsconfig. Only "versioned
+//! source fallback" aliases pkg to pkg/src. Link dependencies into node_modules only for
 //! those external checks. For built entries emit pkg/src to pkg/dist. An absent
 //! tsc or node label means the tool did not resolve the specifier in that layout.
 //! The engine tests need only Rust and the fixture, never those tools.
@@ -34,6 +36,7 @@ struct Case {
     config: Option<Value>,
     tsc: Option<String>,
     node: Option<String>,
+    esbuild: Option<String>,
     browser: Option<String>,
     #[serde(rename = "react-native")]
     native: Option<String>,
@@ -54,14 +57,22 @@ const DYNAMIC: &str = "declare function register(m: unknown): void;\nexport asyn
 
 impl Case {
     fn package(&self) -> bool {
-        matches!(self.spec.as_deref(), Some("pkg" | "#load"))
+        self.spec
+            .as_deref()
+            .is_some_and(|s| matches!(s, "pkg" | "#load") || s.starts_with("pkg/"))
     }
 
     fn offered(&self) -> BTreeSet<&str> {
-        [&self.tsc, &self.node, &self.browser, &self.native]
-            .into_iter()
-            .filter_map(|p| p.as_deref())
-            .collect()
+        [
+            &self.tsc,
+            &self.node,
+            &self.esbuild,
+            &self.browser,
+            &self.native,
+        ]
+        .into_iter()
+        .filter_map(|p| p.as_deref())
+        .collect()
     }
 
     fn project(&self, form: &str, star: bool) -> Project {
