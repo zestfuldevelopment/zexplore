@@ -216,6 +216,12 @@ pub enum Gap {
         sites: Vec<TextMatch>,
         total: u64,
     },
+    /// Calls the search would follow across the requested scope boundary.
+    /// Count only calls within the grant and cite only sites in scope.
+    OutsideScope {
+        sites: Vec<TextMatch>,
+        total: u64,
+    },
     /// A limit of the request or the launch ended the work.
     LimitReached {
         limit: String,

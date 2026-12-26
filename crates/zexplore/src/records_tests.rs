@@ -633,14 +633,20 @@ fn exp_cov_003_one_word_for_a_variable_and_a_field_needs_both() {
 
 /// A project as the updater and the resolver see it.
 pub(super) fn resolved(name: &str, files: &[(&str, &str)]) -> Project {
+    resolved_in_grant(name, files, Scope::whole())
+}
+
+/// Build the index under the grant, as in an actual launch.
+pub(super) fn resolved_in_grant(name: &str, files: &[(&str, &str)], grant: Scope) -> Project {
     let mut project = Project::empty(name);
     for (path, text) in files {
         project.write(path, text);
     }
+    project.engine.worktree.grant = grant.clone();
     let updater = zexplore_index::update::Updater {
         worktree: Worktree {
             root: project.engine.worktree.root.clone(),
-            grant: Scope::whole(),
+            grant,
             outer_ignore_rules: String::new(),
         },
         index: project.engine.index.clone(),

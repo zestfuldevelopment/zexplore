@@ -22,6 +22,8 @@ struct Walk {
     hits: BTreeMap<Target, Caller>,
     values: Vec<Reference<Target>>,
     gaps: Vec<Gap>,
+    /// Count each call once even when several candidates cross the boundary.
+    outside: BTreeSet<(String, Position)>,
     left: usize,
     truncated: bool,
 }
@@ -37,14 +39,24 @@ impl Walk {
 
     /// Read and cite each incoming edge once, even if a better path later
     /// needs to follow it again.
-    fn expand(&mut self, work: &mut Work<'_>, id: &Target) -> Result<Vec<Step>, Stop> {
+    fn expand(
+        &mut self,
+        work: &mut Work<'_>,
+        id: &Target,
+        follow: bool,
+    ) -> Result<Vec<Step>, Stop> {
         let subject = definition(work, id)?;
         self.add_gaps(work.coverage(
             &subject.name.text,
             std::slice::from_ref(&subject),
             Need::References,
         )?);
-        let current = |path: &str| work.is_current(path);
+        // At the last step we only promise the callers in scope. Earlier,
+        // an omitted caller could lead back into scope. Elsewhere contains
+        // only unchanged files in the grant outside the requested scope.
+        let current = |path: &str| {
+            work.is_current(path) || (follow && work.elsewhere.indexed.contains_key(path))
+        };
         let calls = work.view.incoming_calls(subject.key, current)?;
         let mut steps = vec![];
         let mut open = vec![];
@@ -53,6 +65,10 @@ impl Walk {
                 break;
             }
             let site = call.site;
+            if !work.scope.contains(&site.path) {
+                self.outside.insert((site.path, site.name.at));
+                continue;
+            }
             let caller = Target {
                 path: site.path.clone(),
                 qualified_name: site.from.clone().unwrap_or_default(),
@@ -132,7 +148,7 @@ impl Walk {
             expanded.insert(key, class);
             let steps = match graph.entry(id.clone()) {
                 Entry::Occupied(o) => o.into_mut(),
-                Entry::Vacant(v) => v.insert(self.expand(work, &id)?),
+                Entry::Vacant(v) => v.insert(self.expand(work, &id, distance + 1 < depth)?),
             };
             for step in steps.iter() {
                 let path = (certainty.max(step.certainty), class.max(step.class));
@@ -201,6 +217,10 @@ impl Work<'_> {
         walk.values
             .sort_by(|a, b| (&a.citation.path, a.at, &a.to).cmp(&(&b.citation.path, b.at, &b.to)));
         let mut gaps = walk.gaps;
+        if !walk.outside.is_empty() {
+            let (sites, total) = self.shown(walk.outside.into_iter().collect());
+            gaps.push(Gap::OutsideScope { sites, total });
+        }
         if walk.truncated || walk.values.len() > walk.left {
             gaps.push(limit("results"));
             walk.values.truncate(walk.left);

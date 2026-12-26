@@ -282,6 +282,7 @@ pub fn gap_sites(result: &QueryResult) -> Vec<&TextMatch> {
     let reasons = &result.completeness.as_ref().unwrap().reasons;
     let sites = reasons.iter().flat_map(|gap| match gap {
         Gap::UnresolvedSites { sites, .. }
+        | Gap::OutsideScope { sites, .. }
         | Gap::ComputedLoad { sites, .. }
         | Gap::ComputedMember { sites, .. } => sites.as_slice(),
         _ => &[],
