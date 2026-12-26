@@ -239,11 +239,7 @@ impl Worktree {
         self.git_root(None).unwrap_or(false)
     }
 
-    /// Whether this is the Git root, or `None` if the check ran out of time.
-    pub fn git_root_until(&self, until: Instant) -> Option<bool> {
-        self.git_root_with_budget(&Budget::until(Some(until)))
-    }
-
+    /// Whether this is the Git root, or `None` if the request stopped.
     pub fn git_root_with_budget(&self, budget: &Budget) -> Option<bool> {
         self.git_root(Some(budget))
     }
@@ -314,16 +310,7 @@ impl Worktree {
         self.bytes_checked(path, sha256, None)
     }
 
-    /// Gets the file with the listed digest, checking the deadline between reads.
-    pub fn bytes_until(
-        &self,
-        path: &str,
-        sha256: &Sha256,
-        until: Option<Instant>,
-    ) -> Option<Vec<u8>> {
-        self.bytes_checked(path, sha256, Some(&Budget::until(until)))
-    }
-
+    /// Gets the file with the listed digest, checking the request budget between reads.
     pub fn bytes_with_budget(
         &self,
         path: &str,

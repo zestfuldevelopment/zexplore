@@ -71,16 +71,12 @@ impl Budget {
         Self::new(until, None, None)
     }
 
-    pub fn deadline(&self) -> Option<Instant> {
-        self.0.until
-    }
-
     pub(crate) fn may_stop(&self) -> bool {
         self.0.until.is_some() || self.0.cancelled.is_some() || self.0.max_bytes.is_some()
     }
 
-    pub fn remaining(&self, wait: Duration) -> Duration {
-        self.deadline().map_or(wait, |until| {
+    pub(crate) fn remaining(&self, wait: Duration) -> Duration {
+        self.0.until.map_or(wait, |until| {
             until.saturating_duration_since(Instant::now()).min(wait)
         })
     }
@@ -140,7 +136,9 @@ impl Budget {
                 .min(bytes.len())
         });
         if len == 0 {
-            self.record(Stopped::Bytes);
+            if self.stop().is_none() {
+                self.record(Stopped::Bytes);
+            }
             return Err(io::ErrorKind::TimedOut.into());
         }
         let n = input.read(&mut bytes[..len])?;
