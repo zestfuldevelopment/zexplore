@@ -213,7 +213,7 @@ MCP tasks would cover this too, but they are an optional extension. Do not depen
 
 | Limit | Unit | From |
 | --- | --- | --- |
-| `results` | Returned symbols, sites or matches | ZE-M2 |
+| `results` | Returned symbols, sites or matches. For references and callers, count the subject, each returned caller and each returned site separately. | ZE-M2 |
 | `bytes_read` | Bytes of regular worktree files read by zexplore, including repeated reads | ZE-M2 |
 | `wall_ms` | Milliseconds from acceptance to the terminal record | ZE-M2 |
 | `input_tokens`, `output_tokens` | Provider tokens, summed over every call in the request. [All input counts](#provider-calls-and-usage), also what comes from a cache. | ZE-M3 |
