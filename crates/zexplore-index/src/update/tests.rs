@@ -951,6 +951,53 @@ fn exp_fresh_004_a_check_that_runs_out_of_time_says_so_and_changes_nothing() {
 }
 
 #[test]
+fn exp_res_004_an_update_that_runs_out_of_time_after_comparison_preserves_the_index() {
+    // SIMILAR labels the two definitions of parse_config and their distinct callers. The changed
+    // callback below must not publish any version of either definition or caller.
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    let generation = updater.update(ANY).unwrap().generation;
+    let before = rows(&updater.index);
+    dir.write("app/config.py", "");
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let allowed = Allowed {
+        check_until: Some(deadline),
+        ..ANY
+    };
+    let stopped = updater.update_after(allowed, || {
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    });
+    assert!(matches!(stopped, Err(UpdateError::Stopped)), "{stopped:?}");
+    assert_eq!(rows(&updater.index), before);
+    assert_eq!(updater.update(ANY).unwrap().generation, generation + 1);
+}
+
+#[test]
+fn exp_res_004_a_stop_before_commit_rolls_back_the_generation() {
+    let dir = Dir::new(SIMILAR);
+    let updater = dir.whole();
+    updater.update(ANY).unwrap();
+    let before = rows(&updater.index);
+    let mut writer = Writer::open(&updater.index, &updater.configuration()).unwrap();
+    let view = writer.view().unwrap().unwrap();
+    let snapshot = view.snapshot.clone();
+    drop(view);
+
+    let stopped = writer.publish_checked(
+        &snapshot,
+        None,
+        None,
+        |update| {
+            update.remove_file("app/config.py")?;
+            Ok(())
+        },
+        || Err(UpdateError::Stopped),
+    );
+    assert!(matches!(stopped, Err(UpdateError::Stopped)), "{stopped:?}");
+    assert_eq!(rows(&updater.index), before);
+}
+
+#[test]
 fn exp_cov_002_a_broken_file_is_listed_with_its_parse_errors() {
     let dir = Dir::new(&[("broken.ts", "x({ () {} });\n"), ("whole.ts", "x();\n")]);
     let updater = dir.whole();

@@ -46,6 +46,7 @@ struct Walker<'a> {
     root: &'a Path,
     grant: &'a Scope,
     tracked: &'a Tree,
+    limit: &'a Limit,
     /// Whether ignore rules match without regard to case, as Git is set to.
     ignore_case: bool,
 }
@@ -66,6 +67,7 @@ pub(crate) fn walk(
         root,
         grant,
         tracked,
+        limit,
         ignore_case,
     };
     let top = || Place {
@@ -177,9 +179,7 @@ impl Walker<'_> {
         if !self.grant.contains(&path) {
             return None;
         }
-        let mut bytes = Vec::new();
-        let mut file = read::open(&self.on_disk(&path)).ok()?;
-        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        let bytes = read::bytes(&self.on_disk(&path), self.limit.until).ok()?;
         Some(Arc::new(Rules {
             directory: directory.into(),
             matcher: matcher(&String::from_utf8_lossy(&bytes), self.ignore_case),
@@ -193,6 +193,9 @@ impl Walker<'_> {
     fn start(&self, mut place: Place, start: &str, walk: &mut Walk, below: &mut Vec<Place>) {
         let mut names = start.split('/').peekable();
         while let Some(name) = names.next() {
+            if self.limit.is_over() {
+                return;
+            }
             let Ok(entries) = self.entries(&place.directory) else {
                 walk.found.push((start.into(), Kind::Unlisted));
                 return;

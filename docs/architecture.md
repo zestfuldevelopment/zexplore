@@ -151,7 +151,7 @@ zexplore returns the correlation ID in one place, the `correlation_id` field of 
 
 #### Standalone query
 
-Run `zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]` with one UTF-8 JSON request of at most 1 MiB on stdin. Close stdin after the request. Place flags after `query`. The working directory is the default root. Give the top directory of one Git worktree. zexplore does not look for it in parent directories.
+Run `zexplore query [--root DIR] [--index-dir DIR] [--max-results N] [--max-wall-ms N]` with one UTF-8 JSON request of at most 1 MiB on stdin. Close stdin after the request. Place flags after `query`. The working directory is the default root. Give the top directory of one Git worktree. zexplore does not look for it in parent directories. To pass a relative path whose first component starts with `--`, write it as `./--name`.
 
 The default index directory is in the user's cache, keyed by the canonical worktree root. For a linked Git worktree this means its own root, even when Git data is shared. Use `--index-dir` to choose a directory outside the worktree. zexplore creates a missing directory with private permissions where the operating system supports them. A path within the worktree or a regular file is a launch error. At a read-only location, an existing compatible index can still answer. If no index there can be used, the result is partial with `unusable_index` and the format version if found.
 

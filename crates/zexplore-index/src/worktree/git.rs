@@ -4,10 +4,11 @@
 //! a clean filter runs when Git compares file contents. So this module turns the first off, never
 //! asks Git to look at a file, and compares contents itself. It never fetches or writes.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::read;
 use super::scope::Scope;
@@ -83,6 +84,7 @@ pub(crate) struct Facts {
 
 pub(crate) struct Git<'a> {
     pub root: &'a Path,
+    pub until: Option<Instant>,
 }
 
 impl Git<'_> {
@@ -113,11 +115,8 @@ impl Git<'_> {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
-        let out = self
-            .command()
-            .args(args)
-            .output()
-            .map_err(|e| GitError(format!("git does not start: {e}")))?;
+        let out = capture(self.command().args(args), self.until, None)
+            .map_err(|e| GitError(format!("git {}: {e}", args[0])))?;
         if out.status.success() {
             return Ok(out.stdout);
         }
@@ -268,8 +267,8 @@ impl Git<'_> {
     fn settings(&self) -> Result<Settings, GitError> {
         let names = r"^core\.(ignorecase|symlinks|filemode|autocrlf)$";
         let args = ["config", "-z", "--get-regexp", names];
-        let failed = |e: std::io::Error| GitError(format!("git does not start: {e}"));
-        let out = self.command().args(args).output().map_err(failed)?;
+        let failed = |e: io::Error| GitError(format!("git config: {e}"));
+        let out = capture(self.command().args(args), self.until, None).map_err(failed)?;
         // 1 means that none is set.
         if !matches!(out.status.code(), Some(0 | 1)) {
             let error = String::from_utf8_lossy(&out.stderr);
@@ -303,24 +302,15 @@ impl Git<'_> {
         &self,
         paths: &[&str],
     ) -> Result<BTreeMap<String, BTreeMap<String, String>>, GitError> {
-        let failed = |e: std::io::Error| GitError(format!("git check-attr: {e}"));
+        let failed = |e: io::Error| GitError(format!("git check-attr: {e}"));
         let names = ["text", "eol", "crlf", "filter", "ident"];
-        let mut child = self
-            .command()
+        let mut command = self.command();
+        command
             .args(["check-attr", "-z", "--stdin"])
             .args(names)
-            .arg("working-tree-encoding")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(failed)?;
-        let mut input = child.stdin.take().expect("stdin is piped");
+            .arg("working-tree-encoding");
         let request = paths.join("\0") + "\0";
-        // Write from a thread: Git fills its output pipe while it still reads.
-        let writer = std::thread::spawn(move || input.write_all(request.as_bytes()));
-        let out = child.wait_with_output().map_err(failed)?;
-        writer.join().expect("the writer returns").map_err(failed)?;
+        let out = capture(&mut command, self.until, Some(request)).map_err(failed)?;
         if !out.status.success() {
             return Err(GitError("git check-attr failed".into()));
         }
@@ -335,6 +325,77 @@ impl Git<'_> {
     }
 }
 
+/// Reads both pipes while checking the deadline. On a timeout, reap this command before returning.
+fn capture(
+    command: &mut Command,
+    until: Option<Instant>,
+    input: Option<String>,
+) -> io::Result<Output> {
+    if until.is_none() && input.is_none() {
+        return command.output();
+    }
+    if until.is_some_and(|until| Instant::now() >= until) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    std::thread::scope(|scope| {
+        // Git can fill an output pipe while it still reads the input.
+        let write = input.map(|text| {
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            scope.spawn(move || stdin.write_all(text.as_bytes()))
+        });
+        let stdout = scope.spawn(|| read_pipe(stdout));
+        let stderr = scope.spawn(|| read_pipe(stderr));
+        let status = wait_for(&mut child, until);
+        if status.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let status = status?;
+        if let Some(write) = write {
+            let written = write.join().expect("the writer returns");
+            if status.success() {
+                written?;
+            }
+        }
+        Ok(Output {
+            status,
+            stdout: stdout.join().expect("stdout returns")?,
+            stderr: stderr.join().expect("stderr returns")?,
+        })
+    })
+}
+
+fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn wait_for(child: &mut Child, until: Option<Instant>) -> io::Result<ExitStatus> {
+    let Some(until) = until else {
+        return child.wait();
+    };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(left.min(Duration::from_millis(5)));
+    }
+}
+
 fn digest_of(path: &Path) -> Option<Sha256> {
     Some(read::sha256(&std::fs::read(path).ok()?))
 }
@@ -345,5 +406,19 @@ fn split(record: &[u8]) -> Result<(Vec<&str>, &[u8]), GitError> {
     match (tab, facts) {
         (Some(at), Some(facts)) => Ok((facts.split_whitespace().collect(), &record[at + 1..])),
         _ => Err(GitError("unexpected git output".into())),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exp_res_004_a_git_command_cannot_wait_past_the_deadline() {
+        let now = Instant::now();
+        let until = now + Duration::from_millis(100);
+        let error = capture(Command::new("sleep").arg("10"), Some(until), None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(now.elapsed() < Duration::from_secs(5));
     }
 }

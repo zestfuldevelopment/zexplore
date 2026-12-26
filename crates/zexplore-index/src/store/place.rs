@@ -133,10 +133,13 @@ fn lock(index: &Path, wait: Duration) -> Result<(InUse, bool), OpenError> {
     loop {
         match file.try_lock_shared() {
             Ok(()) => break,
-            Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
-                std::thread::sleep(Duration::from_millis(10));
+            Err(TryLockError::WouldBlock) => {
+                let left = wait.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Err(OpenError::Locked);
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
             }
-            Err(TryLockError::WouldBlock) => return Err(OpenError::Locked),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
     }

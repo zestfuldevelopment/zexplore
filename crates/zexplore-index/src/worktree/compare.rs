@@ -133,7 +133,7 @@ impl Compare<'_> {
             }
             let reading = readings.get_mut(*path)?;
             if reading.unix.is_none() {
-                let bytes = std::fs::read(self.git.root.join(path)).ok()?;
+                let bytes = read::bytes(&self.git.root.join(path), self.git.until).ok()?;
                 let sha256 = read::sha256(&bytes);
                 if reading.entry != (Entry::File { sha256 }) {
                     // It changed again since it was read.

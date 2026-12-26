@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 use zexplore_syntax::facts::{FileFacts, Language};
-use zexplore_syntax::lang::{Grammar, extract_all};
-use zexplore_syntax::resolve::{Project, resolve};
+use zexplore_syntax::lang::{Grammar, extract_while};
+use zexplore_syntax::resolve::{Project, resolve_while};
 
 /// How often an update starts again because files or the index changed meanwhile.
 const ATTEMPTS: usize = 3;
@@ -34,7 +34,7 @@ pub struct Updater {
 pub struct Allowed {
     /// How many files may have changed.
     pub files: Option<usize>,
-    /// When finding out which files changed has to be done.
+    /// The deadline for the comparison and update.
     pub check_until: Option<Instant>,
     /// A Git worktree query needs a readable Git index before publishing an update.
     pub require_git_facts: bool,
@@ -57,6 +57,8 @@ pub enum UpdateError {
     Index(OpenError),
     List(ListError),
     GitFacts,
+    /// Time ran out after comparing the worktree. No generation was published.
+    Stopped,
     /// More files changed than the caller allows. These are all of them, and nothing was published.
     TooMany(BTreeMap<String, Change>),
     /// Files or the index kept changing.
@@ -126,6 +128,7 @@ struct Settings<'a> {
 struct Files<'a> {
     worktree: &'a Worktree,
     facts: BTreeMap<String, &'a FileFacts>,
+    until: Option<Instant>,
     settings: BTreeMap<&'a str, Settings<'a>>,
 }
 
@@ -138,7 +141,7 @@ impl Project for Files<'_> {
     }
     fn config(&self, path: &str) -> Option<&[u8]> {
         let Settings { sha256, bytes } = self.settings.get(path)?;
-        let read = || self.worktree.bytes(path, sha256);
+        let read = || self.worktree.bytes_until(path, sha256, self.until);
         bytes.get_or_init(read).as_deref()
     }
 }
@@ -159,10 +162,18 @@ fn is_configuration(path: &str) -> bool {
 }
 
 /// Reads and parses files. `None` if one of them is not the listed one any more.
-fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<String, Read>> {
+fn read(
+    worktree: &Worktree,
+    files: &[(&String, &Entry)],
+    keep_going: &(dyn Fn() -> bool + Sync),
+    until: Option<Instant>,
+) -> Result<Option<BTreeMap<String, Read>>, UpdateError> {
     let mut found = BTreeMap::new();
     let mut code = Vec::new();
     for (path, entry) in files {
+        if !keep_going() {
+            return Err(UpdateError::Stopped);
+        }
         let Entry::File { sha256 } = entry else {
             found.insert(path.to_string(), Read::Unread);
             continue;
@@ -172,7 +183,13 @@ fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<Str
             found.insert(path.to_string(), Read::Unsupported);
             continue;
         }
-        let bytes = worktree.bytes(path, sha256)?;
+        let Some(bytes) = worktree.bytes_until(path, sha256, until) else {
+            return if keep_going() {
+                Ok(None)
+            } else {
+                Err(UpdateError::Stopped)
+            };
+        };
         match grammar {
             Some(grammar) => code.push((path, grammar, bytes)),
             None => {
@@ -182,11 +199,14 @@ fn read(worktree: &Worktree, files: &[(&String, &Entry)]) -> Option<BTreeMap<Str
         }
     }
     let sources: Vec<_> = code.iter().map(|(_, g, bytes)| (*g, &bytes[..])).collect();
-    let facts = extract_all(&sources)
-        .into_iter()
-        .map(|facts| Read::Code(Box::new(facts)));
-    found.extend(code.iter().map(|(path, ..)| path.to_string()).zip(facts));
-    Some(found)
+    let facts = extract_while(&sources, keep_going).ok_or(UpdateError::Stopped)?;
+    let facts = facts.into_iter().map(|facts| Read::Code(Box::new(facts)));
+    found.extend(
+        code.into_iter()
+            .map(|(path, ..)| path.to_string())
+            .zip(facts),
+    );
+    Ok(Some(found))
 }
 
 /// The digits that stand for what decides which files are read: the grant and the launcher's ignore
@@ -237,7 +257,8 @@ impl Updater {
         mut checked: impl FnMut(),
     ) -> Result<Updated, UpdateError> {
         std::fs::create_dir_all(&self.index).map_err(OpenError::Io)?;
-        let mut writer = Writer::open(&self.index, &self.configuration())?;
+        let mut writer =
+            Writer::open_until(&self.index, &self.configuration(), allowed.check_until)?;
         for _ in 0..ATTEMPTS {
             if let Some(updated) = self.update_once(&mut writer, allowed, &mut checked)? {
                 return Ok(updated);
@@ -262,12 +283,15 @@ impl Updater {
         let context = before.context.as_deref().unwrap_or_default();
         let mut known = Known::restore(self.worktree.grant.clone(), context, records);
         let until = allowed.check_until;
+        let keep_going = || until.is_none_or(|until| Instant::now() < until);
+        let checkpoint = || keep_going().then_some(()).ok_or(UpdateError::Stopped);
         let listing = self.worktree.check_until(None, &mut known, until);
         let listing = listing.map_err(UpdateError::List)?;
         if allowed.require_git_facts && listing.git_error.is_some() {
             return Err(UpdateError::GitFacts);
         }
         checked();
+        checkpoint()?;
 
         let mut changed = changes(&old, &listing.entries);
         // A file that still cannot be read is not news.
@@ -280,13 +304,19 @@ impl Updater {
         let entries = listing.entries.iter();
         let to_read: Vec<_> = entries.filter(|(p, _)| changed.contains_key(*p)).collect();
         let parts = in_parallel(&to_read, 16, |part| {
-            let batches = part.chunks(BATCH).map(|batch| read(&self.worktree, batch));
-            batches.collect::<Option<Vec<_>>>()
+            let batches = part
+                .chunks(BATCH)
+                .map(|batch| read(&self.worktree, batch, &keep_going, until));
+            batches.collect::<Result<Option<Vec<_>>, _>>()
         });
-        let Some(parts) = parts.into_iter().collect::<Option<Vec<_>>>() else {
-            return Ok(None);
-        };
-        let new: BTreeMap<String, Read> = parts.into_iter().flatten().flatten().collect();
+        let mut new = BTreeMap::new();
+        for part in parts {
+            let Some(part) = part? else {
+                return Ok(None);
+            };
+            new.extend(part.into_iter().flatten());
+        }
+        checkpoint()?;
 
         // Without a changed file every edge is the one that is stored.
         let stored = match view.as_ref().filter(|_| !same_files) {
@@ -314,14 +344,16 @@ impl Updater {
             });
         let files = Files {
             worktree: &self.worktree,
+            until,
             settings: settings.collect(),
             facts,
         };
         let resolved = if same_files {
             BTreeMap::new()
         } else {
-            resolve(&files)
+            resolve_while(&files, &keep_going).ok_or(UpdateError::Stopped)?
         };
+        checkpoint()?;
         let asked = files.settings.iter();
         let asked = asked.filter_map(|(path, file)| Some((*path, file.bytes.get()?)));
         let asked: BTreeMap<&str, &Option<Vec<u8>>> = asked.collect();
@@ -363,6 +395,7 @@ impl Updater {
             .map(|f| f.path.as_str())
             .collect();
         let same = same_files && read_again.is_empty() && context == before.context;
+        checkpoint()?;
         if same && before.snapshot.as_ref() == Some(&snapshot) {
             return Ok(Some(updated));
         }
@@ -372,9 +405,11 @@ impl Updater {
                 return Err(UpdateError::Moving);
             }
             for (path, _) in changed.iter().filter(|(_, c)| **c == Change::Deleted) {
+                checkpoint()?;
                 update.remove_file(path)?;
             }
             for (path, read) in &new {
+                checkpoint()?;
                 let file = StoredFile {
                     path: path.clone(),
                     entry: listing.entries[path].clone(),
@@ -383,9 +418,11 @@ impl Updater {
                 update.put_file(&file, read.content())?;
             }
             for path in &read_again {
+                checkpoint()?;
                 update.put_check_record(path, &records[path])?;
             }
             for (path, resolved) in &resolved {
+                checkpoint()?;
                 let facts = files.facts[path];
                 let is_new = update.put_edges(path, facts, &resolved.edges)?;
                 let has_new_folders = update.put_folders(path, &resolved.folders)?;
@@ -396,7 +433,7 @@ impl Updater {
             }
             Ok(())
         };
-        match writer.publish(&snapshot, context.as_deref(), change) {
+        match writer.publish_checked(&snapshot, context.as_deref(), until, change, checkpoint) {
             Ok(generation) => updated.generation = generation,
             Err(UpdateError::Moving) => return Ok(None),
             Err(error) => return Err(error),

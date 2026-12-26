@@ -3,6 +3,7 @@
 use memchr::{memchr_iter, memmem, memrchr};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 use zexplore_index::data::{identifiers, is_in_name};
 use zexplore_index::snapshot::Sha256;
 use zexplore_index::worktree::Worktree;
@@ -138,9 +139,10 @@ pub enum Looked<T> {
 pub fn look_at<T: Send>(
     worktree: &Worktree,
     files: &[(String, &Sha256)],
-    is_late: impl Fn() -> bool + Sync,
+    until: Option<Instant>,
     look: impl Fn(&str, &[u8]) -> T + Sync,
 ) -> Vec<Looked<T>> {
+    let is_late = || until.is_some_and(|until| Instant::now() >= until);
     let one = |(path, sha256): &(String, &Sha256)| {
         if is_late() {
             return Looked::Late;
@@ -149,9 +151,10 @@ pub fn look_at<T: Send>(
         if on_disk.is_ok_and(|on_disk| on_disk.len() > LARGEST) {
             return Looked::TooLarge;
         }
-        match worktree.bytes(path, sha256) {
-            Some(bytes) => Looked::At(look(path, &bytes)),
-            None => Looked::Changed,
+        match worktree.bytes_until(path, sha256, until) {
+            Some(bytes) if !is_late() => Looked::At(look(path, &bytes)),
+            _ if is_late() => Looked::Late,
+            _ => Looked::Changed,
         }
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));

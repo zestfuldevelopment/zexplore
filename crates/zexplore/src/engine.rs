@@ -81,6 +81,7 @@ impl From<OpenError> for Failed {
 /// Why one attempt at an answer ended early.
 enum Stop {
     Failed(Failed),
+    Deadline,
     /// This file is not the one that was indexed any more.
     Changed(String),
 }
@@ -116,7 +117,15 @@ impl Need {
 
 impl Engine {
     pub fn answer(&self, request_id: String, accepted: Accepted) -> QueryResult {
-        let started = Instant::now();
+        self.answer_started(request_id, accepted, Instant::now())
+    }
+
+    pub(crate) fn answer_started(
+        &self,
+        request_id: String,
+        accepted: Accepted,
+        started: Instant,
+    ) -> QueryResult {
         let id = accepted.correlation_id.clone();
         let answered = self.run(&accepted, started, || ());
         let usage = Usage {
@@ -173,9 +182,21 @@ impl Engine {
             list_complete: false,
             total: None,
         };
+        let until = accepted.limits.wall_ms.map(Duration::from_millis);
+        let until = until.and_then(|limit| started.checked_add(limit));
+        // A check that stops has no list of what is there, so nothing can be said about it.
+        let stopped = || {
+            let gaps = vec![not_compared(), limit("wall_ms")];
+            Ok((None, empty(need), gaps))
+        };
         let without_index = || Ok((None, empty(need), vec![not_compared()]));
-        let mut reader = match Reader::open(&self.index, &self.configuration) {
-            Err(OpenError::NoIndex | OpenError::Locked) => return without_index(),
+        let mut reader = match Reader::open_until(&self.index, &self.configuration, until) {
+            Err(OpenError::NoIndex | OpenError::Locked) => {
+                if until.is_some_and(|until| Instant::now() >= until) {
+                    return stopped();
+                }
+                return without_index();
+            }
             Err(OpenError::Unusable { version }) => {
                 return Ok((None, empty(need), vec![Gap::UnusableIndex { version }]));
             }
@@ -188,13 +209,6 @@ impl Engine {
         };
         let files = view.files()?;
         let context = view.check_context()?.unwrap_or_default();
-        let until = accepted.limits.wall_ms.map(Duration::from_millis);
-        let until = until.and_then(|limit| started.checked_add(limit));
-        // A check that stops has no list of what is there, so nothing can be said about it.
-        let stopped = || {
-            let gaps = vec![not_compared(), limit("wall_ms")];
-            Ok((None, empty(need), gaps))
-        };
         // What was indexed in a scope, and what is there now, or `None` if the time was up.
         let compare = |scope: &Scope, narrowed| {
             let files = files.iter().filter(|file| scope.contains(&file.path));
@@ -288,7 +302,7 @@ impl Engine {
             offering: BTreeMap::new(),
             moved: Cell::new(false),
             limits: &accepted.limits,
-            started,
+            until,
         };
         let mut work = prepare(scope, defined_in, indexed, listing, elsewhere, missing);
         if let Some((all, listing)) = whole {
@@ -305,7 +319,7 @@ impl Engine {
             coverage.listed = usize::MAX;
             work.whole = Some(Box::new(coverage));
         }
-        // Each round that ends early has to add one changed file, so this ends.
+        // Each early round marks a changed file or reaches the deadline.
         loop {
             let answered = match &accepted.query {
                 // The files were compared, so what was found to have changed is still named.
@@ -350,6 +364,7 @@ impl Engine {
                     return Ok((Some(snapshot), answer, gaps));
                 }
                 Err(Stop::Failed(failed)) => return Err(failed),
+                Err(Stop::Deadline) => continue,
                 Err(Stop::Changed(path)) => {
                     work.moved.set(true);
                     if let Some(whole) = &mut work.whole {
@@ -506,7 +521,7 @@ struct Work<'a> {
     /// Whether a file was found changed after the files were compared with the index.
     moved: Cell<bool>,
     limits: &'a Limits,
-    started: Instant,
+    until: Option<Instant>,
 }
 
 /// What a search of the text found.
@@ -723,13 +738,7 @@ impl Work<'_> {
             _ => None,
         };
         let files: Vec<_> = paths.into_iter().filter_map(digest).collect();
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let looked = look_at(
-            &self.engine.worktree,
-            &files,
-            || is_late(wall_ms, started),
-            look,
-        );
+        let looked = look_at(&self.engine.worktree, &files, self.until, look);
         self.note_changes(&looked);
         let paths = files.into_iter().map(|(path, _)| path);
         paths.zip(looked).collect()
@@ -751,7 +760,7 @@ impl Work<'_> {
 
     /// The limit is looked at between steps, so a step that is running is not cut short.
     fn is_late(&self) -> bool {
-        is_late(self.limits.wall_ms, self.started)
+        self.until.is_some_and(|until| Instant::now() >= until)
     }
 
     /// Whether the index still says what is at a path that the caller may ask about.
@@ -765,7 +774,10 @@ impl Work<'_> {
             let Some(Entry::File { sha256 }) = self.indexed.get(path) else {
                 return Err(changed());
             };
-            let bytes = self.engine.worktree.bytes(path, sha256);
+            let bytes = self.engine.worktree.bytes_until(path, sha256, self.until);
+            if self.is_late() {
+                return Err(Stop::Deadline);
+            }
             self.read.insert(path.into(), bytes.ok_or_else(changed)?);
         }
         Ok(&self.read[path])
@@ -1072,7 +1084,10 @@ impl Work<'_> {
                     let outside;
                     let bytes = match self.elsewhere.indexed.get(&path) {
                         Some(Entry::File { sha256 }) => {
-                            outside = self.engine.worktree.bytes(&path, sha256);
+                            outside = self.engine.worktree.bytes_until(&path, sha256, self.until);
+                            if self.is_late() {
+                                return Err(Stop::Deadline);
+                            }
                             // One that changed meanwhile may export it now.
                             let Some(bytes) = &outside else {
                                 self.moved.set(true);
@@ -1267,12 +1282,8 @@ impl Work<'_> {
                 _ => None,
             })
             .collect();
-        let (wall_ms, started) = (self.limits.wall_ms, self.started);
-        let looked = look_at(
-            &self.engine.worktree,
-            &files,
-            || is_late(wall_ms, started),
-            |path, bytes| match Grammar::from_path(path) {
+        let looked = look_at(&self.engine.worktree, &files, self.until, |path, bytes| {
+            match Grammar::from_path(path) {
                 Some(grammar) => wanted.places(grammar, bytes).map(Ok),
                 None => {
                     let may_be = may_name(names, bytes)
@@ -1280,8 +1291,8 @@ impl Work<'_> {
                         || modules.may_be_passed_on(bytes);
                     may_be.then_some(Err(()))
                 }
-            },
-        );
+            }
+        });
         self.note_changes(&looked);
         for ((path, _), looked) in files.iter().zip(looked) {
             let places = match looked {
@@ -1930,10 +1941,6 @@ fn unresolved(
     );
     let total = total.unwrap_or(given);
     (total > 0).then_some(Gap::UnresolvedSites { sites, total })
-}
-
-fn is_late(wall_ms: Option<u64>, started: Instant) -> bool {
-    wall_ms.is_some_and(|ms| started.elapsed().as_millis() >= u128::from(ms))
 }
 
 fn limit(name: &str) -> Gap {

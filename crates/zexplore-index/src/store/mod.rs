@@ -13,7 +13,7 @@ pub use place::{ACCESS_DIGITS, FORMAT, WAIT};
 use place::{InUse, Place, Purpose};
 use rusqlite::{Connection, ErrorCode, FileControl, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 pub use tables::{
     ComputedUse, Content, DefinitionKey, First, Open, Problem, StoredCall, StoredDefinition,
     StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
@@ -98,6 +98,12 @@ fn connect(path: &Path, flags: OpenFlags, wait: Duration) -> Result<Connection, 
     Ok(db)
 }
 
+fn remaining_wait(until: Option<Instant>) -> Duration {
+    until.map_or(WAIT, |until| {
+        until.saturating_duration_since(Instant::now()).min(WAIT)
+    })
+}
+
 /// Reads published generations. It never changes the index.
 #[derive(Debug)]
 pub struct Reader {
@@ -112,7 +118,18 @@ impl Reader {
     /// (EXP-ACC-006). If two builds started at the same moment left two indexes, the first one that
     /// was published serves.
     pub fn open(dir: &Path, configuration: &Sha256) -> Result<Reader, OpenError> {
-        let own = place::find(dir, configuration, Purpose::Read, WAIT).and_then(Reader::at);
+        Self::open_until(dir, configuration, None)
+    }
+
+    /// Opens with lock waits bounded by the time remaining for this request.
+    pub fn open_until(
+        dir: &Path,
+        configuration: &Sha256,
+        until: Option<Instant>,
+    ) -> Result<Reader, OpenError> {
+        let open = |place| Self::at(place, remaining_wait(until));
+        let own =
+            place::find(dir, configuration, Purpose::Read, remaining_wait(until)).and_then(open);
         match &own {
             Ok(reader) if generation(&reader.db)?.is_some() => return own,
             Ok(_) | Err(OpenError::NoIndex | OpenError::Unusable { .. }) => {}
@@ -123,7 +140,7 @@ impl Reader {
             let Ok(Some(place)) = place::enter(&path) else {
                 continue;
             };
-            if let Ok(reader) = Reader::at(place)
+            if let Ok(reader) = open(place)
                 && let Ok(Some(_)) = generation(&reader.db)
             {
                 return Ok(reader);
@@ -132,8 +149,8 @@ impl Reader {
         own
     }
 
-    fn at(Place { path, in_use }: Place) -> Result<Reader, OpenError> {
-        let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, WAIT)?;
+    fn at(Place { path, in_use }: Place, wait: Duration) -> Result<Reader, OpenError> {
+        let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY, wait)?;
         Ok(Reader {
             db,
             _in_use: in_use,
@@ -349,6 +366,14 @@ impl Writer {
         Writer::open_within(dir, configuration, WAIT)
     }
 
+    pub(crate) fn open_until(
+        dir: &Path,
+        configuration: &Sha256,
+        until: Option<Instant>,
+    ) -> Result<Writer, OpenError> {
+        Writer::open_within(dir, configuration, remaining_wait(until))
+    }
+
     fn open_within(
         dir: &Path,
         configuration: &Sha256,
@@ -408,7 +433,22 @@ impl Writer {
         check_context: Option<&str>,
         change: impl FnOnce(&Update) -> Result<(), E>,
     ) -> Result<u64, E> {
+        self.publish_checked(snapshot, check_context, None, change, || Ok(()))
+    }
+
+    /// The last check runs inside the transaction, immediately before its commit.
+    pub(crate) fn publish_checked<E: From<OpenError>>(
+        &mut self,
+        snapshot: &Snapshot,
+        check_context: Option<&str>,
+        until: Option<Instant>,
+        change: impl FnOnce(&Update) -> Result<(), E>,
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<u64, E> {
         let sql = |e: rusqlite::Error| E::from(e.into());
+        if until.is_some() {
+            self.db.busy_timeout(remaining_wait(until)).map_err(sql)?;
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -431,6 +471,10 @@ impl Writer {
             (number as i64, text, check_context),
         )
         .map_err(sql)?;
+        if until.is_some() {
+            tx.busy_timeout(remaining_wait(until)).map_err(sql)?;
+        }
+        check()?;
         tx.commit().map_err(sql)?;
         Ok(number)
     }

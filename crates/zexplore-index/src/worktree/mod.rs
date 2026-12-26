@@ -263,7 +263,12 @@ pub fn changes(
 impl Worktree {
     /// Whether the launch path is the top of a Git worktree.
     pub fn is_git_root(&self) -> bool {
-        self.root.join(".git").exists() && (Git { root: &self.root }).is_worktree_root()
+        self.root.join(".git").exists()
+            && (Git {
+                root: &self.root,
+                until: None,
+            })
+            .is_worktree_root()
     }
 
     /// Lists the files in `narrowed`, or in the whole grant, and reads every byte of them.
@@ -306,12 +311,20 @@ impl Worktree {
 
     /// The bytes of a listed file, or `None` if they are not the ones with this digest any more.
     pub fn bytes(&self, path: &str, sha256: &Sha256) -> Option<Vec<u8>> {
+        self.bytes_until(path, sha256, None)
+    }
+
+    /// Gets the file with the listed digest, checking the deadline between reads.
+    pub fn bytes_until(
+        &self,
+        path: &str,
+        sha256: &Sha256,
+        until: Option<Instant>,
+    ) -> Option<Vec<u8>> {
         if !self.grant.contains(path) {
             return None;
         }
-        let mut bytes = Vec::new();
-        let mut file = read::open(&self.root.join(path)).ok()?;
-        std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        let bytes = read::bytes(&self.root.join(path), until).ok()?;
         (read::sha256(&bytes) == *sha256).then_some(bytes)
     }
 
@@ -322,10 +335,20 @@ impl Worktree {
         known: &mut Known,
         until: Option<Instant>,
     ) -> Result<Option<Listing>, ListError> {
-        let git = Git { root: &self.root };
+        let limit = Limit::new(until);
+        if limit.is_over() {
+            return Err(ListError::Stopped);
+        }
+        let git = Git {
+            root: &self.root,
+            until,
+        };
         // Without this test Git would look for a repository in the directories above.
         let is_git = std::fs::symlink_metadata(self.root.join(".git")).is_ok();
         let facts = is_git.then(|| git.facts(scope, known.facts.as_ref()));
+        if limit.is_over() {
+            return Err(ListError::Stopped);
+        }
         let (facts, git_error) = match facts {
             Some(Ok(facts)) => (Some(facts), None),
             Some(Err(error)) => (None, Some(error)),
@@ -347,7 +370,6 @@ impl Worktree {
             rules += "\n";
             rules += &String::from_utf8_lossy(&text);
         }
-        let limit = Limit::new(until);
         let (root, grant) = (&self.root, &self.grant);
         let walk = walk::walk(root, grant, scope, tracked, &rules, ignore_case, &limit);
         let format = object_format.as_deref();
@@ -389,6 +411,9 @@ impl Worktree {
             listing.base = facts.head.base.clone().filter(|_| whole_grant);
             still_holds = git.still_hold(facts);
         }
+        if limit.is_over() {
+            return Err(ListError::Stopped);
+        }
         listing.skipped.sort();
         listing.skipped.dedup();
         let entries = readings.iter();
@@ -416,7 +441,7 @@ impl Worktree {
             match old.filter(|old| self.still_holds(path, old, trusted)) {
                 Some(old) => (path.clone(), old.clone(), false),
                 None => {
-                    let reading = self.read_one(path, *kind, format);
+                    let reading = self.read_one(path, *kind, format, limit.until);
                     (path.clone(), reading, *kind == Kind::File)
                 }
             }
@@ -439,7 +464,13 @@ impl Worktree {
         stamp.is_some_and(|stamp| stamp.still_holds(&self.root.join(path), trusted))
     }
 
-    fn read_one(&self, path: &str, kind: Kind, format: Option<&str>) -> Reading {
+    fn read_one(
+        &self,
+        path: &str,
+        kind: Kind,
+        format: Option<&str>,
+        until: Option<Instant>,
+    ) -> Reading {
         let on_disk = self.root.join(path);
         let mut reading = Reading {
             entry: Entry::Unread,
@@ -450,7 +481,7 @@ impl Worktree {
         };
         match kind {
             Kind::File => {
-                if let Some(contents) = read::contents(&on_disk, format) {
+                if let Some(contents) = read::contents(&on_disk, format, until) {
                     let sha256 = contents.sha256;
                     reading.entry = Entry::File { sha256 };
                     reading.object = contents.object;
@@ -468,7 +499,13 @@ impl Worktree {
             Kind::Submodule => {
                 // Without its own `.git`, Git would answer for the repository around it.
                 let checked_out = std::fs::symlink_metadata(on_disk.join(".git")).is_ok();
-                let commit = checked_out.then(|| Git { root: &on_disk }.head_commit());
+                let commit = checked_out.then(|| {
+                    Git {
+                        root: &on_disk,
+                        until,
+                    }
+                    .head_commit()
+                });
                 if let Ok(commit) = commit.unwrap_or(Ok(None)) {
                     reading.entry = Entry::Submodule { commit };
                 }

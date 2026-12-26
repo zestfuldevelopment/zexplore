@@ -172,7 +172,9 @@ fn run(
                 vec![Gap::UnusableIndex { version }],
             );
         }
-        Err(UpdateError::List(ListError::Stopped)) => return timeout(request_id, accepted),
+        Err(UpdateError::List(ListError::Stopped) | UpdateError::Stopped) => {
+            return timeout(request_id, accepted);
+        }
         Err(_) => {
             return QueryResult::failed(
                 request_id,
@@ -196,8 +198,8 @@ fn run(
         #[cfg(test)]
         only_definition: None,
     };
-    accepted.limits.wall_ms = Some(wall_ms.saturating_sub(elapsed_ms(started)));
-    let mut result = engine.answer(request_id, accepted.clone());
+    accepted.limits.wall_ms = Some(wall_ms);
+    let mut result = engine.answer_started(request_id, accepted.clone(), started);
     if read_only
         && result.snapshot.is_none()
         && !result.completeness.as_ref().is_some_and(|coverage| {

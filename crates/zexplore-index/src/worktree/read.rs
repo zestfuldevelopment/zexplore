@@ -2,7 +2,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use sha2::{Digest, Sha256 as Hasher};
 
@@ -93,7 +93,35 @@ pub(crate) fn open(path: &Path) -> io::Result<File> {
     }
 }
 
-fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> {
+pub(crate) struct BeforeDeadline<R> {
+    pub input: R,
+    pub until: Option<Instant>,
+}
+
+impl<R: Read> Read for BeforeDeadline<R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.input.read(bytes)
+    }
+}
+
+pub(crate) fn bytes(path: &Path, until: Option<Instant>) -> io::Result<Vec<u8>> {
+    let mut file = BeforeDeadline {
+        input: open(path)?,
+        until,
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_once(
+    path: &Path,
+    format: Option<&str>,
+    until: Option<Instant>,
+) -> io::Result<Option<Contents>> {
     let now = SystemTime::now();
     let mut file = open(path)?;
     let flushed = stamp::flush_mapped_writes(&file);
@@ -102,8 +130,12 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
     let mut object = format.and_then(|format| ObjectHasher::new(format, expected));
     let (mut hasher, mut length) = (Hasher::new(), 0);
     let mut buffer = [0; 1 << 14];
+    let mut read = BeforeDeadline {
+        input: &mut file,
+        until,
+    };
     loop {
-        let n = match file.read(&mut buffer) {
+        let n = match read.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -125,9 +157,13 @@ fn read_once(path: &Path, format: Option<&str>) -> io::Result<Option<Contents>> 
 }
 
 /// `None` if the file could not be read, or kept changing while it was read.
-pub(crate) fn contents(path: &Path, format: Option<&str>) -> Option<Contents> {
+pub(crate) fn contents(
+    path: &Path,
+    format: Option<&str>,
+    until: Option<Instant>,
+) -> Option<Contents> {
     (0..3)
-        .find_map(|_| read_once(path, format).transpose())?
+        .find_map(|_| read_once(path, format, until).transpose())?
         .ok()
 }
 
