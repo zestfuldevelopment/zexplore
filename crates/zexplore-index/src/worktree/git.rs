@@ -405,8 +405,8 @@ fn wait_for(
             Err(RecvTimeoutError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
-    // Both readers usually finish as Git exits. A child can close its output
-    // early, so even after EOF the reap must stay bounded by the budget.
+    // Both readers usually finish just before Git can be reaped. Give that
+    // short gap a few quick checks while backing off if output closed early.
     let mut interval = Duration::from_micros(100);
     loop {
         if let Some(status) = child.try_wait()? {
@@ -416,7 +416,7 @@ fn wait_for(
             return Err(io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(budget.remaining(interval));
-        interval = Duration::from_millis(5);
+        interval = (interval * 2).min(Duration::from_millis(5));
     }
 }
 
@@ -447,5 +447,19 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{script}");
             assert!(now.elapsed() < Duration::from_secs(5), "{script}");
         }
+    }
+
+    #[test]
+    fn exp_res_004_reaps_the_exit_status_after_both_pipes_close() {
+        let budget = Budget::until(Some(std::time::Instant::now() + Duration::from_secs(5)));
+        let output = capture(
+            Command::new("sh").args(["-c", "exec 1>&- 2>&-; sleep 0.02; exit 7"]),
+            Some(&budget),
+            None,
+        )
+        .unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
     }
 }
