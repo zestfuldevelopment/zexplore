@@ -126,7 +126,8 @@ impl Project {
         let result = engine.answer("test".into(), parsed.accept(grant).unwrap());
         assert!(
             matches!(result.status, Status::Complete | Status::Partial),
-            "{request}: {:?}",
+            "{} {request}: {:?}",
+            self.dir.display(),
             result.failure
         );
         result
