@@ -13,6 +13,7 @@
 //!   to be complete.
 
 pub(crate) mod builtins;
+mod closed;
 mod config;
 mod edges;
 mod held;
@@ -55,7 +56,8 @@ pub trait Project: Sync {
 /// the files of a whole directory. When one comes or goes, resolve every file again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
-    /// A file or directory at this path, or that there is none.
+    /// A file or directory at this path, or that there is none. A path that ends in `*` stands
+    /// for every file in one folder whose path begins so.
     File(String),
     /// What the file at `path` declares or imports as `name`.
     Name { path: String, name: String },
@@ -225,6 +227,7 @@ struct Impl {
 struct File<'a> {
     path: String,
     facts: &'a FileFacts,
+    closed: OnceLock<Box<closed::Index>>,
 }
 
 /// The file that each `mod x;` names.
@@ -346,7 +349,13 @@ impl<'a> Tables<'a> {
         paths.dedup();
         let files: Vec<File> = paths
             .into_iter()
-            .filter_map(|path| project.facts(&path).map(|facts| File { path, facts }))
+            .filter_map(|path| {
+                project.facts(&path).map(|facts| File {
+                    path,
+                    facts,
+                    closed: OnceLock::new(),
+                })
+            })
             .collect();
         let by_path = files
             .iter()
@@ -543,7 +552,7 @@ impl<'a> World<'a> {
     fn file(self, index: usize) -> Resolved {
         let mut edges = Vec::new();
         self.file_edges(index, &mut edges);
-        let File { path, facts } = &self.tables.files[index];
+        let File { path, facts, .. } = &self.tables.files[index];
         Resolved {
             producer: producer(facts.language, path),
             edges: distinct(edges),
@@ -644,7 +653,7 @@ impl<'a> World<'a> {
 
     /// The files that import `id` of file `f` can name, if it is a `mod x;`.
     fn module_files(&self, f: usize, id: ImportId, root: bool) -> [Option<String>; 2] {
-        let File { path, facts } = &self.files[f];
+        let File { path, facts, .. } = &self.files[f];
         let import = &facts.imports[id];
         let Some(local) = &import.local_name else {
             return [None, None];
@@ -848,6 +857,45 @@ mod tests {
 
         fn config(&self, path: &str) -> Option<&[u8]> {
             Some(&self.0.get(path)?.0)
+        }
+    }
+
+    /// EXP-COV-002, EXP-COV-003, ZEXP-116. Vary one dimension at a time:
+    /// one export for many calls, then one call for many exports. Both the
+    /// work and the number of candidates should roughly double.
+    #[test]
+    fn exp_cov_002_closed_calls_scale_with_sites_and_exports() {
+        use crate::closed::STEPS;
+        let measure = |calls, exports| {
+            let caller = format!(
+                "import * as all from './lib';\n{}",
+                "all[key]();\n".repeat(calls)
+            );
+            let library: String = (0..exports)
+                .map(|n| format!("export function load{n}() {{}}\n"))
+                .collect();
+            let files = Files(
+                [("a.ts", caller), ("lib.ts", library)]
+                    .into_iter()
+                    .map(|(path, body)| {
+                        let facts = extract(Grammar::TypeScript, body.as_bytes());
+                        (path.to_owned(), (body.into_bytes(), Some(facts)))
+                    })
+                    .collect(),
+            );
+            let tables = Tables::new(&files);
+            let world = World::over(&tables);
+            let sites = &tables.files[0].facts.closed.calls;
+            assert_eq!(sites.len(), calls);
+            STEPS.set(0);
+            for site in sites {
+                assert_eq!(world.closed_call(0, site.at).unwrap().len(), exports);
+            }
+            STEPS.get() + world.keys.borrow().len()
+        };
+        let samples = [128, 256].map(|n| [measure(n, 1), measure(1, n)]);
+        for (small, large) in samples[0].into_iter().zip(samples[1]) {
+            assert!(small > 0 && large * 2 <= small * 5, "{samples:?}");
         }
     }
 

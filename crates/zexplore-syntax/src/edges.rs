@@ -76,4 +76,9 @@ pub struct Edge {
     /// on with all that it offers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// This call by a computed name can reach only what the module that it reads from offers, and
+    /// the candidates are all of that. So it is open to those only (ZEXP-116). Nothing else sets
+    /// it: a list of candidates that is complete for another reason does not say this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_offered: bool,
 }

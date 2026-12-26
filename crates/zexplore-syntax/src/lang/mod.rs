@@ -155,6 +155,7 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
             assigned_members: BTreeSet::new(),
             modules: Box::default(),
             computed: Box::default(),
+            closed: Box::default(),
             replaced_properties: BTreeSet::new(),
             patched_members: BTreeSet::new(),
             rewritten: BTreeSet::new(),
@@ -182,6 +183,9 @@ fn on_this_thread(grammar: Grammar, source: &[u8]) -> FileFacts {
     let (mut modules, imported, own_names) =
         crate::passed_on::modules(root, b.facts.language, source);
     b.facts.computed = Box::new(crate::computed::members(root, b.facts.language, source));
+    if b.facts.language == Language::TypeScript {
+        b.facts.closed = Box::new(crate::closed::closed(root, source));
+    }
     b.settle_properties();
     drop_nameless(&mut b.facts);
     for (at, own) in own_names {

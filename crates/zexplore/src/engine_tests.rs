@@ -14,6 +14,8 @@ use zexplore_syntax::edges::{Edge, Outcome, Target};
 use zexplore_syntax::facts::{FileFacts, Position, Token};
 use zexplore_syntax::lang::extract;
 
+#[path = "closed_tests.rs"]
+mod closed;
 #[path = "held_outside_tests.rs"]
 mod held_outside;
 #[path = "left_out_tests.rs"]
@@ -331,6 +333,7 @@ fn from_label(label: &Value, facts: &FileFacts) -> Edge {
         },
         outcome,
         whole: false,
+        only_offered: false,
     }
 }
 
