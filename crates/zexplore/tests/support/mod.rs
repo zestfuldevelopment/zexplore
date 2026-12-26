@@ -17,7 +17,7 @@ use zexplore_index::update::{Allowed, Updater};
 use zexplore_index::worktree::{Scope, Worktree};
 
 #[path = "../../../zexplore-index/src/scratch.rs"]
-mod scratch;
+pub(super) mod scratch;
 
 /// The bytes of files, by their path with `/`.
 pub type Files = BTreeMap<String, Vec<u8>>;

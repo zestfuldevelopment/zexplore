@@ -173,6 +173,7 @@ fn exp_iso_001_an_answer_is_the_same_as_without_the_withheld_files() {
     let grant = Scope::paths(&["visible"]).unwrap();
     let with = Repository::new("with", &[&VISIBLE, &HIDDEN]);
     let without = Repository::new("without", &[&VISIBLE]);
+    scratch::wait_for_file_stamps();
 
     // An index of everything lies in the same directory. This caller never gets it, also while
     // there is no other.
