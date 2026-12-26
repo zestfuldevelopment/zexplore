@@ -329,6 +329,30 @@ fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
         r"\\(?:[xuU][0-9a-fA-F]+|[0-9]+|[a-zA-Z])?|%[0-9a-fA-F]{2}|&#(?:[0-9]+|[xX][0-9a-fA-F]+);",
     )
     .unwrap();
+    // The tab has a literal boundary too. These checks exercise the
+    // third pass independently, even when an earlier pass also matches.
+    assert!(could_spell(r"parse\tx", "parse", &escapes));
+    assert!(could_spell(r"x\x20parse", "parse", &escapes));
+    assert!(could_spell(r"pa\Zse", "parse", &escapes));
+    assert!(!could_spell("pa%72ses", "parse", &escapes));
+    for id in [
+        "sed",
+        "percent-prefix",
+        "longer-word",
+        "all-escaped",
+        "newline",
+        "tab",
+        "space-percent",
+        "space-octal",
+        "newline-other",
+        "percent-other",
+    ] {
+        let case = &cases[&format!("shell-{id}")];
+        assert_eq!(case["add"], json!([id]));
+        assert_eq!(case["status"], "partial");
+        assert_eq!(case["reason"], "unsupported_files");
+        assert!(case["unsearched"].is_u64() && case["undecoded"].is_u64());
+    }
     for (id, case) in cases.iter().filter(|(id, _)| id.starts_with("shell")) {
         let file = text(&case["add"][0]);
         let lines = list(&labels["files"][file]["lines"]);
