@@ -725,6 +725,7 @@ mod tests {
         let stale = Gap::StaleFiles {
             paths: vec![],
             list_complete: false,
+            total: None,
         };
         let limit = Gap::LimitReached {
             limit: "results".into(),
