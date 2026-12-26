@@ -85,6 +85,8 @@ pub struct Resolved {
     pub edges: Vec<Edge>,
     /// Where the file means a package that has no file, in the order of the places.
     pub folders: Vec<FolderUse>,
+    /// Lines where a bare call in a Python class body certainly names a method wrapper.
+    pub builtin_method_wrappers: BTreeSet<u32>,
     /// What was looked up, and the positions that looked it up, also where there is no edge.
     pub lookups: BTreeMap<Key, BTreeSet<Position>>,
 }
@@ -547,6 +549,7 @@ impl<'a> World<'a> {
         Resolved {
             producer: producer(facts.language, path),
             edges: distinct(edges),
+            builtin_method_wrappers: self.builtin_method_wrappers(index),
             folders: self.folders.into_inner().into_iter().collect(),
             lookups: self.lookups.into_inner(),
         }

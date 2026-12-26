@@ -152,6 +152,38 @@ impl World<'_> {
         }
     }
 
+    pub(super) fn builtin_method_wrappers(&self, file: usize) -> BTreeSet<u32> {
+        let facts = self.files[file].facts;
+        if facts.language != Language::Python
+            || facts.gaps.parse_errors != 0
+            || facts.gaps.depth_cutoffs != 0
+        {
+            return BTreeSet::new();
+        }
+        facts
+            .sites
+            .iter()
+            .filter(|site| {
+                let name = site.name.text.as_str();
+                if !matches!(name, "staticmethod" | "classmethod")
+                    || site.kind != SiteKind::Call
+                    || site.qualifier != Qualifier::None
+                    || facts.scopes[site.scope].kind != ScopeKind::Type
+                    || !self.builtin(file, site.scope, name)
+                    || self.may_be_rebound(file, name)
+                {
+                    return false;
+                }
+                let trail = &mut Trail::of_an_edge();
+                self.lexical(file, site.scope, name, site.name.at, Want::Value, trail)
+                    == Found::Missing
+                    && !trail.is_limited()
+                    && !trail.guessed
+            })
+            .map(|site| site.name.at.line)
+            .collect()
+    }
+
     pub(super) fn file_edges(&self, file: usize, out: &mut Vec<Edge>) {
         let facts = self.files[file].facts;
         let first = out.len();

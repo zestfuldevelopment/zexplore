@@ -215,6 +215,13 @@ impl View<'_> {
     pub fn folder_uses(&self, folder: &str) -> Result<Vec<StoredFolderUse>, OpenError> {
         tables::folder_uses(&self.tx, folder)
     }
+    /// Lines where a bare call in a Python class body certainly names a method wrapper.
+    pub fn builtin_method_wrappers(
+        &self,
+        path: &str,
+    ) -> Result<std::collections::BTreeSet<u32>, OpenError> {
+        tables::builtin_method_wrappers(&self.tx, path)
+    }
     /// The places that load a module by a path that is put together at run time, and keep it
     /// whole, in the order of the paths.
     pub fn computed_loads(&self) -> Result<Vec<(String, Position)>, OpenError> {

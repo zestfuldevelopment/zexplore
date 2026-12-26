@@ -1668,6 +1668,27 @@ fn exp_cov_003_zexp_181_method_decorators_that_may_escape_stay_open() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An unchanged method can lose its built-in decorator proof when another file writes to builtins.
+#[test]
+fn exp_cov_003_exp_det_002_zexp_181_an_update_can_take_back_a_decorator_proof() {
+    let shapes = concat!(
+        "import hooks\nclass Shape:\n    @staticmethod\n    def create(): pass\n",
+        "    def creates(): pass\n\ndef call(f): f()\nShape.create()\n",
+    );
+    let project = records::resolved(
+        "updated-decorator",
+        &[("shapes.py", shapes), ("hooks.py", "pass\n")],
+    );
+    let ask = || project.ask(in_file("create", "shapes.py"));
+    assert_eq!(ask().status, Status::Complete);
+    project.write(
+        "hooks.py",
+        "import builtins\nbuiltins.staticmethod = lambda f: f\n",
+    );
+    project.update();
+    assert_eq!(ask().status, Status::Partial);
+}
+
 /// EXP-COV-003: a decorator on the setter receives the property too, beside the getter or apart
 /// from it. `values` has none.
 #[test]
