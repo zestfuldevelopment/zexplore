@@ -1,5 +1,7 @@
 //! Which file, or directory, a module name stands for.
 
+use std::collections::HashSet;
+
 use super::config::{self, ancestors, join, joined, names_a_folder, parent};
 use super::{Item, Key, World, lookup::Trail};
 use crate::facts::Language;
@@ -28,23 +30,23 @@ fn found(item: Item) -> Module {
 /// same file changes neither the link nor its evidence.
 #[derive(Default)]
 struct Sources {
-    files: Vec<usize>,
+    first: Option<usize>,
+    files: HashSet<usize>,
     guessed: bool,
     unread: bool,
 }
 
 impl Sources {
     fn add(&mut self, file: usize, guessed: bool) {
-        if self.files.is_empty() {
+        if self.first.is_none() {
+            self.first = Some(file);
             self.guessed = guessed;
         }
-        if !self.files.contains(&file) {
-            self.files.push(file);
-        }
+        self.files.insert(file);
     }
 
     fn module(self, trail: &mut Trail, absent: Module) -> Module {
-        let Some(&first) = self.files.first() else {
+        let Some(first) = self.first else {
             return absent;
         };
         let item = Item::File(first);
@@ -187,25 +189,13 @@ impl World<'_> {
             return found;
         }
         if let Some(bytes) = json {
-            let Some(value) = config::jsonc(bytes) else {
+            let Some(package) = self.manifest(&manifest, bytes) else {
                 sources.unread = true;
                 return found;
             };
             // A folder entry is a file or an index. Never re-enter the manifest:
             // "." and "../m" can name the file beside the folder.
-            let types = config::type_entry(&value);
-            let versions = config::versioned(&value, types);
-            for name in [
-                Some(types),
-                value["main"].as_str(),
-                value["module"].as_str(),
-                value["browser"].as_str(),
-                value["react-native"].as_str(),
-            ]
-            .into_iter()
-            .flatten()
-            .chain(versions.iter().map(String::as_str))
-            {
+            for name in &package.folder {
                 let Some(entry) = join(&folder, name) else {
                     continue;
                 };
@@ -332,11 +322,15 @@ impl World<'_> {
             let Some(bytes) = self.project.config(&path) else {
                 continue;
             };
-            let Some(entries) = config::private_entries(bytes, name) else {
+            let Some(package) = self.manifest(&path, bytes) else {
                 sources.unread = true;
                 break;
             };
-            for entry in entries {
+            let Some(entries) = &package.imports else {
+                sources.unread = true;
+                break;
+            };
+            for entry in entries.paths(name, true) {
                 if entry.starts_with("./") {
                     if let Some(path) = join(dir, &entry) {
                         self.package_entry(dir, &path, suffixes, sources);
@@ -353,18 +347,19 @@ impl World<'_> {
     }
 
     fn package_module(&self, name: &str, suffixes: &[String], sources: &mut Sources) -> Option<()> {
-        let package = self
-            .packages
-            .iter()
-            .filter(|p| {
-                name.strip_prefix(&p.name)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            })
-            .max_by_key(|p| p.name.len())?;
+        // The longest package name ending on a slash boundary wins.
+        let (prefix, package) = ancestors(name).find_map(|prefix| {
+            #[cfg(test)]
+            config::probe();
+            if prefix.is_empty() && !name.is_empty() && !name.starts_with('/') {
+                return None;
+            }
+            Some((prefix, self.packages.get(prefix)?))
+        })?;
         self.note(Key::File(
             join(&package.dir, "package.json").unwrap_or_default(),
         ));
-        let rest = name[package.name.len()..].trim_start_matches('/');
+        let rest = name[prefix.len()..].trim_start_matches('/');
         let subpath = match rest.is_empty() {
             true => ".".to_string(),
             false => format!("./{rest}"),
@@ -436,19 +431,7 @@ impl World<'_> {
 
     /// `name` through `paths`, then `baseUrl`.
     fn mapped(&self, tsconfig: &config::TsConfig, name: &str, sources: &mut Sources) -> bool {
-        // The pattern with the longest text before its `*` wins.
-        let best = tsconfig
-            .paths
-            .iter()
-            .filter_map(|(pattern, targets)| match pattern.split_once('*') {
-                Some((before, after)) => name
-                    .strip_prefix(before)
-                    .and_then(|r| r.strip_suffix(after))
-                    .map(|middle| (before.len(), middle, targets)),
-                None => (pattern == name).then_some((usize::MAX, "", targets)),
-            })
-            .max_by_key(|(length, ..)| *length);
-        if let Some((_, middle, targets)) = best {
+        if let Some((middle, targets)) = tsconfig.paths.best(name) {
             for target in targets {
                 if self.typescript_at(
                     &target.replace('*', middle),
