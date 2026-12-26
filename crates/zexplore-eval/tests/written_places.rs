@@ -285,33 +285,75 @@ fn exp_cov_004_the_labelled_words_and_counts_match_the_source() {
     assert_eq!(cases["unmeasured"]["accounted_for"], false);
 }
 
+// Independent check of the short ASCII shell examples. Try each reading
+// of an escape, using NUL for a letter of the name and space for a break.
+fn could_spell(source: &str, name: &str, escapes: &regex::Regex) -> bool {
+    let Some(found) = escapes.find(source) else {
+        return source
+            .split(|c: char| c != '\0' && c != '_' && !c.is_ascii_alphanumeric())
+            .any(|word| {
+                word.len() == name.len()
+                    && word
+                        .bytes()
+                        .zip(name.bytes())
+                        .all(|(c, n)| c == 0 || c == n)
+            });
+    };
+    let token = found.as_str();
+    let read = |len: usize, as_text: &str| {
+        let mut next = source.to_owned();
+        next.replace_range(found.start()..found.start() + len, as_text);
+        could_spell(&next, name, escapes)
+    };
+    let shortest = if let Some(tail) = token.strip_prefix('\\') {
+        // Removing the backslash keeps the literal letter or digits.
+        if read(1, "") {
+            return true;
+        }
+        if tail.is_empty() {
+            return false;
+        }
+        // A letter alone may be an escape, including x, u and U.
+        2
+    } else {
+        token.len()
+    };
+    (shortest..=token.len()).any(|len| read(len, " ") || read(len, "\0"))
+}
+
 #[test]
 fn exp_cov_004_only_a_possible_whole_name_is_undecoded() {
     let labels: Value = serde_json::from_slice(LABELS).unwrap();
     let cases = cases(&labels);
-    // Pin the shell inputs independently of the label counts. A sed
-    // backreference can stand for a single letter in this check.
-    for (id, line, pattern) in [
-        ("sed", r"sed 's/\(a\)/\1/'", "?"),
-        ("percent-prefix", "echo '%actor_id'", "?tor_id"),
-        ("longer-word", "echo 'pa%72ses'", "pa?ses"),
-        ("all-escaped", r"printf '\160\141\162\163\145'", "?????"),
-    ] {
-        assert_eq!(labels["files"][id]["lines"][1], line);
-        let case = &cases[&format!("shell-{id}")];
-        assert_eq!(case["add"], json!([id]));
-        assert_eq!(case["status"], "partial");
-        assert_eq!(case["reason"], "unsupported_files");
-        assert_eq!(case["unsearched"], 0);
+    let escapes = regex::Regex::new(
+        r"\\(?:[xuU][0-9a-fA-F]+|[0-9]+|[a-zA-Z])?|%[0-9a-fA-F]{2}|&#(?:[0-9]+|[xX][0-9a-fA-F]+);",
+    )
+    .unwrap();
+    for (id, case) in cases.iter().filter(|(id, _)| id.starts_with("shell")) {
+        let file = text(&case["add"][0]);
+        let lines = list(&labels["files"][file]["lines"]);
+        let source = lines.iter().map(text).collect::<Vec<_>>().join("\n");
         let name = text(&case["name"]);
-        let possible = pattern.chars().count() == name.chars().count()
-            && pattern
-                .chars()
-                .zip(name.chars())
-                .all(|(p, c)| p == '?' || p == c);
-        assert_eq!(case["undecoded"], usize::from(possible));
-        assert_eq!(case["accounted_for"], !possible);
-        assert_eq!(case["lower_bound"], possible);
+        assert!(source.is_ascii() && name.is_ascii());
+        let literal = |s: &str| {
+            s.split(|c: char| c != '_' && !c.is_ascii_alphanumeric())
+                .any(|word| word == name)
+        };
+        let joined = source.replace("\\\n", "").replace(['"', '\''], "");
+        let seen = literal(&source) || literal(&joined.replace('\\', ""));
+        let possible = could_spell(&joined, name, &escapes);
+        assert_eq!(
+            case["unsearched"].as_u64().unwrap_or(0),
+            u64::from(seen),
+            "{id}"
+        );
+        assert_eq!(
+            case["undecoded"].as_u64().unwrap_or(0),
+            u64::from(!seen && possible),
+            "{id}"
+        );
+        assert_eq!(case["accounted_for"], !seen && !possible, "{id}");
+        assert_eq!(case["lower_bound"], seen || possible, "{id}");
     }
 }
 
