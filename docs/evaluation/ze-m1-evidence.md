@@ -125,7 +125,7 @@ What ran on the frozen commit `0b501e36115f1f7dbaebe02981ba15d76ba1891c` before 
 | [FRESH-005](#exp-fresh-005-snapshot-digest) | review; one test failed twice by chance, repaired after the candidate |
 | [EVD-001](#exp-evd-001-citations) | review only |
 | [PERF-001](#exp-perf-001-speed) | pending: the published run on a quiet machine, not before 27 December |
-| [PERF-002](#exp-perf-002-reuse) | review only; the parser version by a local run |
+| [PERF-002](#exp-perf-002-reuse) | review; after one parser's version changes, every language is parsed again |
 | [PRIV-001](#exp-priv-001-offline-and-nothing-executed) | review only |
 | [DET-001](#exp-det-001-stable-order) | review only |
 | [RES-001](#exp-res-001-atomic-publication) | review only |
@@ -367,26 +367,186 @@ def row($lang; $what; $s):
 
 #### A patched parser version
 
-The parser version is compiled in, so it was changed in a copy of the candidate with a second build (explore-lead's ruling; no change to `main`). **Debug builds** of `0b501e36115f1f7dbaebe02981ba15d76ba1891c`, Linux ARM64 reference host, rustc 1.100.1, 2026-12-26. One line was patched in `zexplore-syntax/src/lang/mod.rs`, the Python grammar's version from `"0.25.0"` to `"0.25.0+patched"`. The parser itself is the same, so equal answers are what is expected.
+The parser version is compiled in, so it was changed in a copy of the candidate and built a second time (explore-lead's ruling; nothing of it goes to `main`). **Debug builds** of `0b501e36115f1f7dbaebe02981ba15d76ba1891c`, Linux ARM64 reference host, rustc 1.100.1, 2026-12-26. One parser's version was patched, the Python grammar's:
 
-A patched source file also changes the digest of the rules, which is part of the configuration too. So there are two patched builds: **B1** has only that line, and **B2** also holds the digest of the rules at the candidate's `a74b866d5392` in `zexplore-index/build.rs`, so that the version string is the only thing that differs.
+```diff
+--- a/crates/zexplore-syntax/src/lang/mod.rs
++++ b/crates/zexplore-syntax/src/lang/mod.rs
+-            Grammar::Python => ("tree-sitter-python", "0.25.0"),
++            Grammar::Python => ("tree-sitter-python", "0.25.0+patched"),
+```
 
-**Project:** the files of the fixtures `python-similar-names`, `typescript-similar-names` and `rust-similar-names` in one Git repository, 17 code files and 3 settings files. **Questions:** the 79 questions that the scorer has for these fixtures, asked over the whole project. Each patched build started from a copy of the candidate's index folder.
+The parser itself is the same, so equal answers are what is expected. A patched source file also changes the digest of the rules, which is part of the configuration too. So there are two patched programs: **B1** has only the line above, and **B2** also holds the digest of the rules at the candidate's value, so that the version string is the only thing that differs:
 
-| | Candidate | B1 | B2 |
-| --- | --- | --- | --- |
-| Digest of the rules | `a74b866d5392` | `5be5c4a2c58a` | `a74b866d5392` |
-| Python producer in the answers | `tree-sitter-python 0.25.0` | `tree-sitter-python 0.25.0+patched` | `tree-sitter-python 0.25.0+patched` |
-| Configuration digest of the answers | `5d112aeada7d…` | `19372e88595e…` | `e3f224fe5035…` |
-| Files parsed by the first run | 17, on an empty folder | 17, on the candidate's folder | 17, on the candidate's folder |
-| Files parsed by a second run | 0 | 0 | 0 |
-| Answers that differ from a clean build of the same program | | 0 of 79 | 0 of 79 |
+```diff
+--- a/crates/zexplore-index/build.rs
++++ b/crates/zexplore-index/build.rs
+-    println!("cargo::rustc-env=ZEXPLORE_RULES={}", digest(&SOURCES));
++    println!("cargo::rustc-env=ZEXPLORE_RULES=a74b866d5392a912f8371353ee68a101306754633b2e2aa7673e77feafceb48e");
+```
 
-- **All files are parsed again,** the TypeScript and Rust ones too: the parser versions are in the name of the whole index. B1 and B2 each built an index of their own beside the candidate's, and the candidate's next run on that folder parsed nothing.
-- **The answers against the candidate's:** all 79 differ only in the configuration digest, the producers' versions and the time. All 79 are `partial`; the Rust files have macros that are not expanded.
-- **The check can fire:** with only the time set aside, the comparison of the candidate with B1, and with B2, reports all 79.
+**Two projects.** A small one, made of the files of the fixtures `python-similar-names`, `typescript-similar-names` and `rust-similar-names`, asked the scorer's questions for them over the whole project; and the pinned repository `tellus` (`4217873c55f8`), asked its requests of the frozen speed list. The unpatched program indexed each first. B1 and B2 then ran on the same index folder.
 
-<details><summary>The program that was added to the copy, as <code>crates/zexplore-ask/examples/parser_config.rs</code></summary>
+| | Small project | `tellus` |
+| --- | --- | --- |
+| Code files | 17 (6 Python, 6 Rust, 5 TypeScript) | 172 (12 Python, 160 Rust) |
+| Questions | 79 | 85 |
+| Files parsed by the candidate; by its second run | 17; 0 | 172; 0 |
+| Files parsed by B1 and by B2; by their second runs | 17; 0 | 172; 0 |
+| Configuration digest of the answers: candidate, B1, B2 | `5d112aeada7d`, `19372e88595e`, `e3f224fe5035` | `255b1de9f789`, `b739c14d346e`, `0f3289e9147a` |
+| Stored rows; differing from a clean build of the same program (B1, B2) | 371; 0, 0 | 136,273; 0, 0 |
+| Answers differing from a clean build of the same program (B1, B2) | 0, 0 | 0, 0 |
+| The candidate's index files after B1 and after B2 ran beside them | unchanged, byte for byte | unchanged, byte for byte |
+
+- **Another configuration digest** is in every answer of B1 and B2, and the producer is `tree-sitter-python 0.25.0+patched`.
+- **Every file is parsed again, of every language,** the 160 Rust files of `tellus` too, although their parser did not change. That is what the design says: parser versions are part of the digest in the index's file name, so after any of them changes, zexplore [uses another index](../architecture.md#index-format-version) and builds it from nothing. So the equality with a clean build is expected. What it shows is that the older index beside it has no effect.
+- **The candidate's index is left alone** (EXP-RES-008): the bytes of its files are the same before and after, and its next run parses nothing and answers as before.
+- **Against the candidate:** the stored rows differ only in the record of the generation, which holds the configuration digest. The answers differ only in that digest, the producers' versions and the time.
+- **The checks can fire:** the row comparison reports that record; after an edit of one file the byte comparison reports the candidate's index; and with only the time set aside, every answer of B1 and B2 is reported against the candidate's.
+
+<details><summary>The commands (the script that gave these figures)</summary>
+
+```sh
+# Run from a checkout of this repository. $out is an empty folder outside it, holding only
+# parser_config.rs (the program below).
+set -eu
+C=0b501e36115f1f7dbaebe02981ba15d76ba1891c
+T=4217873c55f843fd1ebbf17e2c08308caea69a94          # tellus, as corpus/perf/queries.json pins it
+R=a74b866d5392a912f8371353ee68a101306754633b2e2aa7673e77feafceb48e   # digest of the rules at $C
+repo=$PWD
+mkdir -p "$out/src" "$out/bin" "$out/run/small" "$out/dl"
+git archive $C | tar -x -C "$out/src"
+mkdir -p "$out/src/crates/zexplore-ask/examples"
+cp "$out/parser_config.rs" "$out/src/crates/zexplore-ask/examples/"
+export CARGO_TARGET_DIR="$out/target"
+build() {
+  (cd "$out/src" && cargo build -q --locked -p zexplore-ask --example parser_config)
+  cp "$out/target/debug/examples/parser_config" "$out/bin/$1"
+}
+
+# The two projects and their questions.
+build a
+(cd "$out/src" && cargo build -q --locked -p zexplore-eval)
+"$out/target/debug/zexplore-eval" score questions corpus/fixtures > "$out/questions.jsonl"
+for f in python:py typescript:ts rust:rs; do
+  cp -r "corpus/fixtures/${f%:*}-similar-names/files" "$out/run/small/${f#*:}"
+done
+g() { git -C "$out/run/small" -c user.name=probe -c user.email=probe@example.invalid "$@"; }
+g init -q; g add -A; g commit -qm fixtures
+git clone -q https://github.com/tellus-rs/tellus "$out/dl/tellus"
+git clone -q --no-hardlinks "$out/dl/tellus" "$out/run/tellus"
+git -C "$out/run/tellus" -c advice.detachedHead=false checkout -q $T
+python3 -I - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+folders = {'python-similar-names': 'py', 'typescript-similar-names': 'ts', 'rust-similar-names': 'rs'}
+small = {}
+for line in open(f'{out}/questions.jsonl'):
+    q = json.loads(line)
+    folder = folders.get(q['fixture'])
+    if folder:
+        r = q['request']
+        if 'path' in r.get('target', {}):
+            r['target']['path'] = f"{folder}/{r['target']['path']}"
+        small[json.dumps(r)] = None
+frozen = json.load(open('corpus/perf/queries.json'))
+t = next(r for r in frozen['repositories'] if r['id'] == 'tellus')
+tellus = [json.dumps(x['request']) for x in t['warmup'] + t['timed']]
+for name, requests in (('small', small), ('tellus', tellus)):
+    open(f'{out}/{name}.jsonl', 'w').write(''.join(r + '\n' for r in requests))
+    print(name, len(requests), 'questions')
+PY
+
+# The two patched programs: B1 has one line changed, B2 also holds the digest of the rules.
+sed -i 's/("tree-sitter-python", "0\.25\.0")/("tree-sitter-python", "0.25.0+patched")/' \
+  "$out/src/crates/zexplore-syntax/src/lang/mod.rs"
+build b1
+sed -i "s/ZEXPLORE_RULES={}\", digest(&SOURCES));/ZEXPLORE_RULES=$R\");/" \
+  "$out/src/crates/zexplore-index/build.rs"
+build b2
+(cd "$out/src" && for f in crates/zexplore-syntax/src/lang/mod.rs crates/zexplore-index/build.rs; do
+  git -C "$repo" show "$C:$f" | diff -u --label "a/$f" --label "b/$f" - "$f" || true
+done)
+
+cat > "$out/rows.py" <<'PY'
+# Every row of every table of one index, sorted, read from a copy.
+import glob, os, shutil, sqlite3, sys, tempfile
+folder, name = sys.argv[1:]
+with tempfile.TemporaryDirectory() as copy:
+    for f in glob.glob(os.path.join(folder, name) + '*'):
+        shutil.copy(f, copy)
+    db = sqlite3.connect(os.path.join(copy, name))
+    for (table,) in db.execute("select name from sqlite_master where type='table' order by name").fetchall():
+        for row in sorted(repr(r) for r in db.execute(f'select * from "{table}"')):
+            print(table, row)
+PY
+
+# Files written just before the first read are read once more later, which publishes a generation.
+sleep 5
+for p in small tellus; do
+  echo "== $p"
+  run="$out/run"; X="$run/X-$p"
+  ask() {   # program, index folder, name of the answers
+    echo "$1 $3: $("$out/bin/$1" "$run/$p" "$2" "$out/$p.jsonl" 2>&1 >"$run/$p-$3.jsonl" |
+      sed -E 's/index .{32}(.{12}).{20}/index ..\1/; s/rules (.{12}).*/rules \1/')"
+  }
+  ask a "$X" a; ask a "$X" a-again
+  A=$(cd "$X" && ls *.db)
+  bytes() { (cd "$X" && sha256sum -- "$A"*); }
+  bytes > "$run/$p-before"
+  python3 -I "$out/rows.py" "$X" "$A" > "$run/$p-a.rows"
+  for b in b1 b2; do
+    ask $b "$X" $b; ask $b "$X" $b-again
+    bytes | cmp - "$run/$p-before" && echo "$b: the candidate's index files are unchanged"
+    ask $b "$run/Y-$p-$b" $b-clean
+    B=$(cd "$run/Y-$p-$b" && ls *.db)
+    python3 -I "$out/rows.py" "$X" "$B" > "$run/$p-$b.rows"
+    python3 -I "$out/rows.py" "$run/Y-$p-$b" "$B" > "$run/$p-$b-clean.rows"
+    echo "$b rows: $(wc -l < "$run/$p-$b.rows"), differ from the clean build:" \
+      "$(diff "$run/$p-$b.rows" "$run/$p-$b-clean.rows" | grep -c '^[<>]' || true)," \
+      "lines differ from the candidate's rows:" \
+      "$(diff "$run/$p-a.rows" "$run/$p-$b.rows" | grep -c '^[<>]' || true)"
+  done
+  ask a "$X" a-after
+  # The byte check has to be able to fail: edit one file of a copy and update a copy of the index.
+  cp -a "$run/$p" "$run/$p-edited"; cp -a "$X" "$run/X-$p-edited"
+  printf '\ndef added():\n    pass\n' >> "$run/$p-edited/$(git -C "$run/$p-edited" ls-files '*.py' | head -1)"
+  "$out/bin/a" "$run/$p-edited" "$run/X-$p-edited" "$out/$p.jsonl" >/dev/null 2>&1
+  (cd "$run/X-$p-edited" && sha256sum -- "$A"*) | cmp -s - "$run/$p-before" ||
+    echo "control: an edit changes the candidate's index files, and the check says so"
+done
+
+python3 -I - "$out" <<'PY'
+import json, sys
+def load(n):
+    return [json.loads(l) for l in open(f'{sys.argv[1]}/run/{n}.jsonl')]
+def strip(v, keys):
+    if isinstance(v, dict):
+        return {k: strip(x, keys) for k, x in v.items() if k not in keys}
+    if isinstance(v, list):
+        return [strip(x, keys) for x in v]
+    return v
+def differ(x, y, *keys):
+    a, b = load(x), load(y)
+    assert a and len(a) == len(b)
+    return sum(strip(p, keys) != strip(q, keys) for p, q in zip(a, b))
+for p in ('small', 'tellus'):
+    for n in ('a', 'b1', 'b2'):
+        rs = load(f'{p}-{n}')
+        print(p, n, 'configuration digest', *{r['snapshot']['configuration_digest'][:12] for r in rs},
+              '| complete', sum(r['completeness']['complete'] for r in rs), 'of', len(rs))
+    print(p, 'candidate before and after:', differ(f'{p}-a', f'{p}-a-after', 'wall_ms'))
+    for b in ('b1', 'b2'):
+        print(p, b, 'against its clean build:', differ(f'{p}-{b}', f'{p}-{b}-clean', 'wall_ms'),
+              '| against the candidate:', differ(f'{p}-a', f'{p}-{b}', 'wall_ms'),
+              '| and without digest and versions:',
+              differ(f'{p}-a', f'{p}-{b}', 'wall_ms', 'configuration_digest', 'version'))
+PY
+```
+
+</details>
+
+<details><summary>The program that the script adds to the copy, saved as <code>parser_config.rs</code></summary>
 
 ```rust
 //! Not part of the repository. Updates the index in <index> for <root>, says what it parsed, and
@@ -432,8 +592,6 @@ fn main() {
     }
 }
 ```
-
-Run as `parser_config <project> <index folder> <file of requests, one JSON request a line>`.
 
 </details>
 
@@ -657,7 +815,7 @@ Median over the whole list, milliseconds, lowest to highest of the three runs:
 - **Observed:** the counts in the table where `ok`.
 - **Environment and date:** the [hosts and runs](#runs-and-hosts) above, 2026-12-25.
 - **Reviewer:** open (explore-review).
-- **Not shown:** (a) **the parser configuration itself** is shown by a local run with a [patched parser version](#a-patched-parser-version), not by a test in the repository; the test below uses an ignore rule instead. (b) the updater reports re-resolved files, not references: the test marked ‡ takes the number of references from the edges in the index. (c) after an edit, the comparison with a clean build is of stored rows; answers are compared with a clean build only after the parser version changes.
+- **Not shown:** (a) **the parser configuration itself** is shown by a local run with a [patched parser version](#a-patched-parser-version), not by a test in the repository; the test below uses an ignore rule instead. That run parses every file again, of every language, after one parser's version changes, as the design says; whether that is the reuse the requirement asks for where a parser still matches is for the reviewer. (b) the updater reports re-resolved files, not references: the test marked ‡ takes the number of references from the edges in the index. (c) after an edit, the comparison with a clean build is of stored rows; answers are compared with a clean build only after the parser version changes.
 
 | Test | What it shows | Linux ARM64 | Linux x86-64 | macOS ARM64 | Windows x86-64 |
 | --- | --- | --- | --- | --- | --- |
