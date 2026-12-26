@@ -19,6 +19,7 @@ pub use tables::{
     ComputedUse, Content, DefinitionKey, FileCounts, First, Open, Problem, StoredCall,
     StoredDefinition, StoredEdge, StoredFile, StoredFolderUse, StoredSite, Update,
 };
+use zexplore_syntax::edges::Target;
 use zexplore_syntax::facts::{FileFacts, Position};
 
 /// Older versions can corrupt a WAL database when a checkpoint races a write.
@@ -243,6 +244,40 @@ impl View<'_> {
     ) -> Result<Option<StoredDefinition>, OpenError> {
         tables::definition(&self.tx, path, qualified_name)
     }
+    /// Whether a file accepted by the caller can replace a construction hook.
+    pub fn writes_constructor(&self, include: impl Fn(&str) -> bool) -> Result<bool, OpenError> {
+        let mut find = self
+            .tx
+            .prepare_cached("SELECT path FROM file WHERE writes_constructor = 1")?;
+        let mut paths = find.query([])?;
+        while let Some(row) = paths.next()? {
+            if include(&row.get::<_, String>(0)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// Methods whose declarations lie within these lines, including nested classes.
+    pub fn methods_in(
+        &self,
+        class: &StoredDefinition,
+        budget: &Budget,
+    ) -> Result<Vec<StoredDefinition>, OpenError> {
+        tables::methods_in(&self.tx, class, budget)
+    }
+    /// Whether this decorator token has one proven external call and is not a
+    /// known registration-based dispatcher, including under an import alias.
+    pub fn external_non_dispatch_decorator(
+        &self,
+        path: &str,
+        at: Position,
+    ) -> Result<bool, OpenError> {
+        tables::external_non_dispatch_decorator(&self.tx, path, at)
+    }
+    /// Whether the imported dataclass and the bare decorator both resolve outside the index.
+    pub fn external_dataclass(&self, class: &StoredDefinition) -> Result<bool, OpenError> {
+        tables::external_dataclass(&self.tx, class)
+    }
     /// The sites that name this definition, without overrides and without sites that only may
     /// reach it.
     pub fn references(&self, target: DefinitionKey) -> Result<Vec<StoredSite>, OpenError> {
@@ -257,6 +292,19 @@ impl View<'_> {
         in_file: impl Fn(&str) -> bool,
     ) -> Result<Vec<StoredCall>, OpenError> {
         tables::incoming_calls(&self.tx, target, in_file)
+    }
+
+    /// Calls owned by this definition. A row without a target retains an
+    /// unresolved site even when there are no candidates. The caller must
+    /// restrict the targets to the current files in the request. With
+    /// include_external, calls classified as external also have a row
+    /// without a target. A limited grant can hide the file of an import.
+    pub fn outgoing_calls(
+        &self,
+        source: &StoredDefinition,
+        include_external: bool,
+    ) -> Result<Vec<(StoredCall, Option<Target>)>, OpenError> {
+        tables::outgoing_calls(&self.tx, source, include_external)
     }
 
     /// Type-only positions in one file's indexed facts. Ask once per file
