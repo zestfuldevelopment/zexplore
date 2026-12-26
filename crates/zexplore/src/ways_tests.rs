@@ -2055,6 +2055,7 @@ fn exp_cov_002_exp_cov_003_zexp_181_globals_that_reach_the_function_hide_no_call
     let with_main = "class SPACE:\n    @staticmethod\n    def main():\n        pass\n\n    \
                      @staticmethod\n    def GO():\n        return 1\n";
     let taken = "from app.first import SPACE\nfrom app.third import TAKE\n";
+    let beside = "def GO():\n    return 1\ndef main():\n    pass\n";
     let case = |name: &str, first: String, third: &str, second: Option<String>| {
         let mut files = vec![
             ("app/first.py".to_owned(), first),
@@ -2104,6 +2105,38 @@ fn exp_cov_002_exp_cov_003_zexp_181_globals_that_reach_the_function_hide_no_call
             "under another name of the module",
             format!("{with_main}OTHER = SPACE.GO\n"),
             "from app.first import SPACE\nf = SPACE.main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        // Nothing here names the function, so only the read of `__globals__` keeps these open.
+        case(
+            "beside a function, imported",
+            beside.into(),
+            "from app.first import main\nf = main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function, through the module",
+            beside.into(),
+            "import app.first as m\nf = m.main.__globals__[input()]\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function, with get",
+            beside.into(),
+            "from app.first import main\nf = main.__globals__.get(input())\nf()\n",
+            None,
+        ),
+        case(
+            "beside a function that is given",
+            beside.into(),
+            "def TAKE(o):\n    f = o.__globals__[input()]\n    f()\n",
+            Some("from app.first import main\nfrom app.third import TAKE\nTAKE(main)\n".into()),
+        ),
+        case(
+            "beside a function, every value",
+            beside.into(),
+            "from app.first import main\nfor f in list(main.__globals__.values()):\n    \
+             if callable(f):\n        f()\n",
             None,
         ),
     ];
@@ -2467,9 +2500,8 @@ fn bound() -> Vec<Bound> {
             given: given.clone(),
             own,
             end: "",
-            // This table reads all it binds as a module's names, as before. Its `__globals__`
-            // ways are not repaired: most read `main` from a package whose file it leaves empty.
-            is_module: true,
+            // All that this table binds is a package, but for the class that holds one.
+            is_module: !matches!(it, "SPACE" | "SPACE()"),
             held: 0,
             own_held: 0,
         },
@@ -2538,9 +2570,10 @@ struct Packaged {
 }
 
 /// Each way to bind, with each way to use it in the same file, with each way to hand it on, and with
-/// nothing that calls the function.
-fn packaged() -> Vec<Packaged> {
-    let mut cases = vec![];
+/// nothing that calls the function. With the number of cases that are left out: a `__globals__` way
+/// that would read `main` from a package, whose file is empty or not there, can never run.
+fn packaged() -> (Vec<Packaged>, usize) {
+    let (mut cases, mut left_out) = (vec![], 0);
     for way in bound() {
         for folder in way.folders {
             let got = &way.got;
@@ -2550,6 +2583,7 @@ fn packaged() -> Vec<Packaged> {
                 all.push(("lib/load.py".into(), "import app.sub.first\n".into()));
                 all.extend(way.before.map(|(path, text)| (path.into(), text.into())));
                 all.extend(files);
+                add_mains(all.iter_mut().map(|(path, text)| (path.as_str(), text)));
                 cases.push(Packaged {
                     name: format!("{} in {folder} | {name}", way.name),
                     files: all,
@@ -2565,6 +2599,10 @@ fn packaged() -> Vec<Packaged> {
             if folder.starts_with("app") {
                 for (name, call) in python::uses(got) {
                     let Ok(call) = call else { continue };
+                    if got.is_module && call.contains(".main.__globals__") {
+                        left_out += 1;
+                        continue;
+                    }
                     let text = format!("{}{call}\n", got.text);
                     add(name, vec![(user.clone(), text)], Some(&user));
                 }
@@ -2583,7 +2621,11 @@ fn packaged() -> Vec<Packaged> {
                     given,
                     own: vec![],
                     end: "",
-                    is_module: true,
+                    // What is not handed to a function is read from the file between, a module.
+                    is_module: match handed {
+                        Handed::Module(..) => true,
+                        Handed::Argument(_, is_module) => is_module,
+                    },
                     held: 0,
                     own_held: 0,
                 };
@@ -2597,6 +2639,11 @@ fn packaged() -> Vec<Packaged> {
                     .collect();
                 for turn in 0..3 {
                     let (used, call) = &uses[(n * 5 + turn * 13 + way.name.len()) % uses.len()];
+                    // The argument can be the package itself.
+                    if is_argument && taken.is_module && call.contains(".main.__globals__") {
+                        left_out += 1;
+                        continue;
+                    }
                     let third = match is_argument {
                         true => python::take(call, second.1.contains("TAKE_TYPED")),
                         false => format!("{}{call}\n", taken.text),
@@ -2607,14 +2654,16 @@ fn packaged() -> Vec<Packaged> {
             }
         }
     }
-    cases
+    (cases, left_out)
 }
 
 /// EXP-COV-002, EXP-COV-003: a package without an `__init__.py` is one all the same. Each case is asked
 /// with the file in each package and without some of them, and the answers have to be alike.
 #[test]
 fn exp_cov_003_no_way_out_and_in_differs_without_the_file_of_a_package() {
-    let cases: Vec<_> = packaged().into_iter().enumerate().collect();
+    let (cases, left_out) = packaged();
+    eprintln!("Packages: {left_out} cases are left out, as they can never run");
+    let cases: Vec<_> = cases.into_iter().enumerate().collect();
     let all: Vec<_> = cases.iter().collect();
     // Each case has four answers. So the hosted step takes a part, and always the same one.
     let asked = match (std::env::var("ZEXPLORE_ALONE"), is_whole()) {
